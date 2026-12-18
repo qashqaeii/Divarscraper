@@ -14,7 +14,7 @@ python -m playwright install chromium
 python -m divarscraper
 ```
 
-Chromium جداگانه نصب می‌شود و در بسته برنامه قرار نمی‌گیرد. ساخت نصب‌کننده EXE هنوز در این نسخه فعال نشده است.
+در نسخه نصبی ویندوز، Chromium داخل EXE نیست. هنگام اولین اجرا، برنامه پس از تأیید کاربر بسته Chrome را از https://webscraper.ir/downloads/divarscraper/chrome-win.zip دریافت می‌کند، با checksum سرور بررسی می‌کند و در پوشه اختصاصی کاربر نصب می‌کند. در اجراهای بعدی مرورگر از همان پوشه استفاده می‌شود. در اجرای سورس Python همچنان نصب مستقیم Playwright Chromium با دستور بالا پشتیبانی می‌شود. ساخت فایل Divarscraper-Setup.exe توسط GitHub Actions انجام می‌شود.
 
 ## ورود و نشست
 
@@ -36,7 +36,7 @@ Chromium جداگانه نصب می‌شود و در بسته برنامه قر�
 ## وضعیت توسعه
 
 - موتور مرورگر و UI اولیه و خروجی Excel پیاده‌سازی شده‌اند؛ انتخابگرهای صفحه باید روی سایت واقعی و Windows با حساب مجاز تأیید شوند.
-- حساب WebScraper، کیف پول، تاریخچه پایدار، بازاریابی مبتنی بر رضایت و نصب‌کننده EXE هنوز فعال نیستند.
+- حساب WebScraper، کیف پول، تاریخچه پایدار و بازاریابی مبتنی بر رضایت هنوز فعال نیستند. فایل نصبی ویندوز در Workflow windows-build.yml تولید می‌شود.
 - آزمون‌ها از صفحات HTML مصنوعی و داده غیرواقعی استفاده می‌کنند و هیچ تماسی با سایت واقعی یا ارسال پیامک ندارند.
 
 ```powershell
@@ -44,3 +44,30 @@ python -m unittest discover -s tests -v
 ```
 
 GitHub Actions روی Windows پس از نصب وابستگی‌ها آزمون مرورگر آفلاین، بررسی کامپایل و smoke test رابط را اجرا می‌کند. برای اجرای آزمون مرورگر آفلاین در PowerShell، ابتدا Chromium را نصب کرده و سپس `$env:DIVARSCRAPER_RUN_BROWSER_TESTS="1"` را قبل از unittest تنظیم کنید.
+
+## انتشار بسته Chrome از سرور WebScraper
+
+مسیر منبع فقط در خود سرور لینوکسی `/root/webscraper/chrome-win` است. این مسیر برای کاربران اینترنت قابل دسترس نیست؛ فایل ZIP باید از طریق HTTPS منتشر شود. **کپی نشست، پوشه‌های Profile یا Default و اطلاعات کاربری ممنوع است.**
+
+روی سرور، بعد از دریافت مخزن Divarscraper یا دانلود فایل‌های `deploy/`:
+
+```bash
+sudo bash deploy/publish-chrome.sh /root/webscraper/chrome-win /var/www/webscraper-downloads
+sudo install -m 644 deploy/nginx-chrome-download.conf /etc/nginx/snippets/divarscraper-downloads.conf
+```
+
+فایل کانفیگ HTTPS سایت `/etc/nginx/sites-available/webscraper-ssl` را باز کنید و **داخل بلاک server پورت 443 مربوط به webscraper.ir**، پس از `server_name webscraper.ir;`، عبارت زیر را فقط یک بار قرار دهید:
+
+```nginx
+include /etc/nginx/snippets/divarscraper-downloads.conf;
+```
+
+سپس:
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+curl -fI https://webscraper.ir/downloads/divarscraper/chrome-win.zip
+curl -fsS https://webscraper.ir/downloads/divarscraper/chrome-win.sha256
+```
+
+پاسخ مورد انتظار برای ZIP، HTTP 200 با `Content-Type: application/zip` است. فایل SHA-256 باید حاوی ۶۴ کاراکتر hex و در صورت تمایل نام `chrome-win.zip` باشد. بدون انتشار صحیح این دو فایل، دانلود خودکار نسخه نصبی **کار نمی‌کند**. هر زمان فایل‌های Chrome سرور تغییر کرد، اسکریپت انتشار را دوباره اجرا کنید. فایل ZIP شامل کدهای عمومی مرورگر است و به حساب کاربر یا سشن دیوار ارتباطی ندارد.
