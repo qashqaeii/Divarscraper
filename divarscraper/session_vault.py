@@ -143,13 +143,13 @@ class SessionVault:
     def active(self):
         return self.records.get(self.active_id)
 
-    def put(self, session: AuthSession):
+    def put(self, session: AuthSession, *, select=False):
         old = self.find_phone(session.phone)
         key = old.id if old else uuid.uuid4().hex
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         row = SessionRecord(key, session.phone, now, "verified", session)
         records = {**self.records, key: row}
-        self._save(records, self.active_id or key)
+        self._save(records, key if select else (self.active_id or key))
         return row
 
     def select(self, key):
@@ -171,6 +171,6 @@ class SessionVault:
     def update_cookies(self, key, session):
         """Refresh only that exact stored account; preserve last verified timestamp."""
         r = self.records.get(key)
-        if r and r.session.same_identity(session):
+        if r and r.session.same_identity(session) and r.session.cookies != session.cookies:
             records = {**self.records, key: SessionRecord(r.id, r.phone, r.checked_at, r.status, session)}
             self._save(records, self.active_id)

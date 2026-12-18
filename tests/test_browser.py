@@ -87,5 +87,40 @@ class BrowserFixtureTests(unittest.TestCase):
         self.assertNotIn("https://divar.ir/v/gDEF5678", seen)
 
 
+    def test_preview_browser_accepts_provider_cookie_before_request(self):
+        from tempfile import TemporaryDirectory
+        from divarscraper.browser import open_account_browser
+        from divarscraper.divar_auth import AuthSession
+        stop = Event()
+        seen = []
+        session = AuthSession("09120000000", [
+            dict(name="sAccessToken", value="fixture-access", domain=".divar.ir", path="/",
+                 secure=True, http_only=True, domain_specified=True, expires=None),
+            dict(name="sFrontToken", value="fixture-front", domain="divar.ir", path="/",
+                 secure=True, http_only=False, domain_specified=False, expires=None),
+        ])
+        @contextmanager
+        def test_browser(_):
+            ctx = self.browser.new_context()
+            def handle(route):
+                if route.request.url == "https://divar.ir/s/tehran":
+                    seen.append(route.request.all_headers().get("cookie", ""))
+                    route.fulfill(status=200, content_type="text/html; charset=utf-8", body=SEARCH)
+                    stop.set()
+                else:
+                    route.abort()
+            ctx.route("**/*", handle)
+            try:
+                yield ctx
+            finally:
+                ctx.close()
+        with TemporaryDirectory() as directory:
+            with patch("divarscraper.browser.open_browser", test_browser):
+                open_account_browser(Path(directory)/"guest-profile", session, stop, lambda _: None)
+        self.assertEqual(len(seen), 1)
+        self.assertIn("sAccessToken=fixture-access", seen[0])
+        self.assertIn("sFrontToken=fixture-front", seen[0])
+
+
 if __name__ == "__main__":
     unittest.main()

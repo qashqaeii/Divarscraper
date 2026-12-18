@@ -4,7 +4,7 @@ import time
 import sys
 from threading import Event
 
-from PySide6.QtCore import Qt, QThread, Signal, QLockFile, QUrl, QSize
+from PySide6.QtCore import Qt, QThread, Signal, QLockFile, QUrl, QSize, QTimer, QItemSelectionModel
 from PySide6.QtGui import QDesktopServices, QIcon, QBrush, QColor
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from .browser import (ProviderRestriction, StopRequested, UnrecognizedPage,
-                      extract, profile_dir)
+                      extract, profile_dir, open_account_browser)
 from .listings import MAX_LISTINGS, Listing, export_xlsx, search_url, canonical_listing_url
 from .theme import asset, button, card, Cover, icon_label, install_theme, label, note
 from .session_vault import SessionVault, VaultError
@@ -41,18 +41,28 @@ class BrowserWorker(QThread):
 
     def run(self):
         try:
-            city, query, limit = self.search
             record = self.session_record
-            result = extract(self.path, city, query, limit, self.stop_event,
-                             self.notice.emit, self.item.emit, self.progress.emit,
-                             session=record.session if record else None,
-                             on_session=self.session_updated.emit if record else None)
+            if self.search is None:
+                if record is None:
+                    raise ValueError("نشست انتخاب‌شده پیدا نشد.")
+                result = open_account_browser(self.path, record.session, self.stop_event,
+                                              self.notice.emit, self.session_updated.emit)
+            else:
+                city, query, limit = self.search
+                result = extract(self.path, city, query, limit, self.stop_event,
+                                 self.notice.emit, self.item.emit, self.progress.emit,
+                                 session=record.session if record else None,
+                                 on_session=self.session_updated.emit if record else None)
         except StopRequested:
-            result = "عملیات متوقف شد؛ نتایج دریافت‌شده حفظ شده‌اند."
+            result = ("مرورگر بسته شد؛ نشست محلی محفوظ است." if self.search is None
+                      else "عملیات متوقف شد؛ نتایج دریافت‌شده حفظ شده‌اند.")
         except (ProviderRestriction, UnrecognizedPage, ValueError) as exc:
             result = str(exc)
+        except FileNotFoundError as exc:
+            result = str(exc)
         except Exception:
-            result = "اجرای مرورگر با خطا مواجه شد. نتایج قبلی محفوظ است."
+            result = ("باز کردن مرورگر ممکن نشد؛ نشست ذخیره‌شده محفوظ است."
+                      if self.search is None else "اجرای مرورگر با خطا مواجه شد. نتایج قبلی محفوظ است.")
         self.outcome.emit(result)
 
 
@@ -74,6 +84,7 @@ class MainWindow(QMainWindow):
         self.vault = SessionVault(path.parent / "divar-sessions.vault")
         self.auth_throttle = AuthThrottle()
         self.worker = None
+        self.closing = False
         self.rows: list[Listing] = []
         self.setWindowTitle("دیوار اسکرپر | Divarscraper")
         self.setWindowIcon(QIcon(str(asset("app-icon.png"))))
@@ -438,6 +449,8 @@ class MainWindow(QMainWindow):
         self.session_empty = note("هنوز حسابی ثبت نشده است؛ «افزودن حساب» را انتخاب کنید.")
         box.addWidget(self.session_empty)
         actions = QHBoxLayout()
+        self.open_divar = button("باز کردن دیوار")
+        self.open_divar.clicked.connect(self.toggle_account_browser)
         self.use_session = button("انتخاب حساب", "secondary")
         self.use_session.clicked.connect(self.activate_session)
         self.check_session = button("بررسی نشست", "secondary")
@@ -446,7 +459,7 @@ class MainWindow(QMainWindow):
         self.relogin.clicked.connect(self.reconnect_session)
         self.forget = button("حذف نشست", "danger")
         self.forget.clicked.connect(self.forget_profile)
-        for widget in (self.use_session, self.check_session, self.relogin, self.forget):
+        for widget in (self.open_divar, self.use_session, self.check_session, self.relogin, self.forget):
             actions.addWidget(widget, 1)
         box.addLayout(actions)
         self.login_status = note("کد پیامک ذخیره نمی‌شود. اطلاعات نشست به‌صورت رمزنگاری‌شده در حساب ویندوز شما نگهداری می‌شود.")
@@ -467,8 +480,19 @@ class MainWindow(QMainWindow):
         for widget in (self.check_session, self.relogin, self.forget):
             widget.setEnabled(enabled)
         self.use_session.setEnabled(enabled and row.id != self.vault.active_id and row.status == "verified")
+        preview = self.worker is not None and self.worker.search is None
+        self.open_divar.setText("بستن مرورگر" if preview else "باز کردن دیوار")
+        self.open_divar.setEnabled((preview and not self.worker.stop_event.is_set())
+                                   or (enabled and self.session_usable(row)))
 
-    def refresh_profile_status(self):
+    @staticmethod
+    def session_usable(record):
+        if record is None or record.status != "verified":
+            return False
+        expiry = record.session.access_expiry()
+        return expiry is None or expiry > time.time()
+
+    def refresh_profile_status(self, select_id=None):
         from datetime import datetime
         active = self.vault.active
         if self.vault.error:
@@ -486,7 +510,7 @@ class MainWindow(QMainWindow):
         self.session_indicator.setText(message)
         self.dashboard_profile.setText(active.phone if active else "متصل نیست")
         selected = self.selected_record()
-        key = selected.id if selected else self.vault.active_id
+        key = select_id or (selected.id if selected else self.vault.active_id)
         self.sessions_table.blockSignals(True)
         self.sessions_table.setRowCount(0)
         selected_row = None
@@ -512,7 +536,9 @@ class MainWindow(QMainWindow):
             if record.id == key:
                 selected_row = row_index
         if selected_row is not None:
-            self.sessions_table.selectRow(selected_row)
+            index = self.sessions_table.model().index(selected_row, 0)
+            self.sessions_table.selectionModel().setCurrentIndex(
+                index, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows)
         self.sessions_table.blockSignals(False)
         self.session_empty.setVisible(not self.vault.records)
         self.login.setEnabled(not self.worker and not self.vault.error)
@@ -534,10 +560,13 @@ class MainWindow(QMainWindow):
             return
         dialog = LoginDialog(self.vault, self.auth_throttle, self, phone=phone)
         dialog.exec()
-        if dialog.saved_record:
-            self.login_status.setText("ورود تأیید شد و نشست رمزنگاری‌شده ذخیره شد.")
-        self.refresh_profile_status()
+        record = dialog.saved_record
+        if record:
+            self.login_status.setText("ورود تأیید شد؛ در حال باز کردن دیوار با همان نشست…")
+        self.refresh_profile_status(select_id=record.id if record else None)
         dialog.deleteLater()
+        if record:
+            self.launch_account_browser(record)
 
     def reconnect_session(self):
         record = self.selected_record()
@@ -555,16 +584,43 @@ class MainWindow(QMainWindow):
         self.refresh_profile_status()
         dialog.deleteLater()
 
+    def toggle_account_browser(self):
+        if self.worker:
+            if self.worker.search is None:
+                self.stop_worker()
+            return
+        record = self.selected_record()
+        if self.session_usable(record):
+            self.launch_account_browser(record)
+
+    def launch_account_browser(self, record):
+        if self.worker or not self.session_usable(record):
+            return
+        try:
+            if self.vault.active_id != record.id:
+                self.vault.select(record.id)
+        except VaultError as exc:
+            self.login_status.setText(str(exc))
+            return
+        self.refresh_profile_status(select_id=record.id)
+        self.worker = BrowserWorker(self.path.parent / "guest-profile", None, record, self)
+        self.set_busy(True)
+        self.worker.notice.connect(self.login_status.setText)
+        self.worker.outcome.connect(self.login_status.setText)
+        self.worker.session_updated.connect(lambda session, key=record.id: self.persist_session_update(key, session))
+        self.worker.finished.connect(self.worker_finished)
+        self.search_status.setText("مرورگر حساب دیوار باز است؛ برای استخراج ابتدا آن را ببندید.")
+        self.worker.start()
+
     def set_busy(self, busy):
         for widget in (self.start, self.login, self.city, self.query, self.limit, self.permission):
             widget.setEnabled(not busy)
         self.slug.setEnabled(not busy and not bool(self.city.currentData()))
-        self.stop.setEnabled(busy)
+        self.stop.setEnabled(busy and self.worker is not None and self.worker.search is not None)
         self.sessions_table.setEnabled(not busy)
         for widget in (self.use_session, self.check_session, self.relogin, self.forget):
             widget.setEnabled(False)
-        if not busy:
-            self.session_actions()
+        self.session_actions()
 
     def launch(self, search):
         if self.worker is not None:
@@ -628,6 +684,9 @@ class MainWindow(QMainWindow):
         if self.worker:
             self.worker.stop_event.set()
             self.stop.setEnabled(False)
+            if self.worker.search is None:
+                self.open_divar.setEnabled(False)
+                self.login_status.setText("در حال بستن مرورگر…")
 
     def worker_finished(self):
         worker, self.worker = self.worker, None
@@ -638,7 +697,11 @@ class MainWindow(QMainWindow):
         self.set_busy(False)
         self.refresh_profile_status()
         if worker:
+            if worker.search is None:
+                self.search_status.setText("آماده شروع استخراج با حساب انتخاب‌شده.")
             worker.deleteLater()
+        if self.closing:
+            QTimer.singleShot(0, self.close)
 
     def on_progress(self, current, total, saved):
         self.bar.setRange(0, total)
@@ -700,10 +763,11 @@ class MainWindow(QMainWindow):
         self.refresh_profile_status()
 
     def closeEvent(self, event):
-        if self.worker and self.worker.isRunning():
+        if self.worker is not None:
+            self.closing = True
             self.stop_worker()
-            self.search_status.setText("در حال توقف… پس از بسته شدن مرورگر دوباره خارج شوید.")
-            self.login_status.setText("در حال توقف… پس از بسته شدن مرورگر دوباره خارج شوید.")
+            self.search_status.setText("در حال توقف… برنامه خودکار بسته می‌شود.")
+            self.login_status.setText("در حال توقف… برنامه خودکار بسته می‌شود.")
             event.ignore()
             return
         event.accept()

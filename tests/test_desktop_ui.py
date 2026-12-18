@@ -173,8 +173,104 @@ class DesktopUiTests(unittest.TestCase):
                 checker.action.click()
                 self.settle(lambda: checker.worker is None)
                 self.assertTrue(checker.updated)
-                checker.done.click()
+                checker.close_button.click()
+                self.assertFalse(checker.isVisible())
+                self.assertEqual(checker.result(), QDialog.DialogCode.Rejected)
                 self.assertEqual(calls, [("request", "09120000000"), ("verify", "123456"), ("check", "09120000000")])
             finally:
                 dialog.close()
+                w.close()
+
+    def test_check_dialog_closes_after_error_and_after_inflight_request(self):
+        from divarscraper.divar_auth import AuthError
+        from divarscraper.login_dialog import CheckDialog, AuthThrottle
+        from divarscraper.session_vault import SessionVault
+        from test_session_vault import TestProtector, sample
+        started, release = Event(), Event()
+        class FailingClient:
+            def check_session(self, session):
+                started.set()
+                if not release.wait(2):
+                    raise AssertionError("test timed out")
+                raise AuthError("پاسخ سرویس احراز هویت قابل شناسایی نیست.")
+            def close(self):
+                pass
+        with TemporaryDirectory() as directory:
+            vault = SessionVault(Path(directory)/"s.vault", TestProtector())
+            record = vault.put(sample())
+            checker = CheckDialog(vault, record, AuthThrottle(), client_factory=FailingClient)
+            checker.show()
+            checker.action.click()
+            self.settle(started.is_set)
+            release.set()
+            self.settle(lambda: checker.worker is None)
+            self.assertTrue(checker.close_button.isEnabled())
+            self.assertTrue(checker.action.isEnabled())
+            self.assertTrue(checker.isVisible())
+            checker.close_button.click()
+            self.assertFalse(checker.isVisible())
+            self.assertEqual(vault.active.id, record.id)
+            self.assertEqual(vault.active.status, "verified")
+
+            started.clear()
+            release.clear()
+            checker = CheckDialog(vault, record, AuthThrottle(), client_factory=FailingClient)
+            checker.show()
+            checker.action.click()
+            self.settle(started.is_set)
+            checker.close_button.click()
+            self.assertTrue(checker.closing)
+            release.set()
+            self.settle(lambda: not checker.isVisible())
+            self.assertIsNone(checker.worker)
+
+    def test_login_opens_exact_new_account_and_window_closes_once(self):
+        from divarscraper.session_vault import SessionVault
+        from test_session_vault import TestProtector, sample
+        from unittest.mock import Mock
+        started, finished = Event(), Event()
+        handed_off = []
+        def fake_preview(path, session, stop, notify, updated):
+            handed_off.append(session)
+            started.set()
+            stop.wait(3)
+            finished.set()
+            return "مرورگر بسته شد."
+        with TemporaryDirectory() as directory:
+            w = MainWindow(Path(directory)/"profile")
+            w.vault = SessionVault(Path(directory)/"s.vault", TestProtector())
+            old = w.vault.put(sample())
+            new = sample("09121111111", "other-fake-credential")
+            dialog = Mock()
+            def login():
+                dialog.saved_record = w.vault.put(new, select=True)
+                return QDialog.DialogCode.Accepted
+            dialog.exec.side_effect = login
+            w.show()
+            try:
+                with patch("divarscraper.__main__.LoginDialog", return_value=dialog), patch("divarscraper.__main__.open_account_browser", side_effect=fake_preview):
+                    w.start_login()
+                    self.settle(started.is_set)
+                    self.assertNotEqual(w.vault.active.id, old.id)
+                    self.assertEqual(w.vault.active.phone, new.phone)
+                    self.assertEqual(handed_off, [new])
+                    self.assertEqual(w.open_divar.text(), "بستن مرورگر")
+                    self.assertFalse(w.start.isEnabled())
+                    w.open_divar.click()
+                    self.settle(lambda: w.worker is None)
+                    self.assertTrue(finished.is_set())
+                    self.assertTrue(w.start.isEnabled())
+                    self.assertEqual(w.selected_record().phone, new.phone)
+                    self.assertEqual(w.open_divar.text(), "باز کردن دیوار")
+                    started.clear()
+                    finished.clear()
+                    w.open_divar.click()
+                    self.settle(started.is_set)
+                    w.close()
+                    self.settle(lambda: not w.isVisible() and w.worker is None)
+                    self.assertTrue(finished.is_set())
+            finally:
+                if w.worker:
+                    w.worker.stop_event.set()
+                    self.settle(lambda: w.worker is None)
                 w.close()

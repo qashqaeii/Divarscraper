@@ -153,7 +153,7 @@ class DivarAuthClient:
 
     def __init__(self, http=None, *, clock=time.monotonic):
         self.http = http or requests.Session()
-        self.http.headers.update({"User-Agent": "Divarscraper/0.5",
+        self.http.headers.update({"User-Agent": "Divarscraper/0.5.1",
                                   "Accept-Language": "fa-IR,fa;q=0.9",
                                   "Origin": WEB, "Referer": WEB + "/"})
         self.clock = clock
@@ -166,7 +166,7 @@ class DivarAuthClient:
         self.phone = None
         self.http.close()
 
-    def _request(self, method, url, *, headers=None, body=None, warmup=False, allow_empty=False):
+    def _request(self, method, url, *, headers=None, body=None, warmup=False, refresh=False, consume=False):
         if not (url == WEB + "/s/tehran" or url.startswith(API + "/")):
             raise AuthError("نشانی سرویس احراز هویت معتبر نیست.")
         kwargs = dict(headers=headers or {}, timeout=(8, 20), allow_redirects=False)
@@ -188,14 +188,38 @@ class DivarAuthClient:
             raise AuthError("نشست یا درخواست تأیید منقضی شده است؛ دوباره وارد شوید.", expired=True)
         if status != 200:
             raise AuthError("دیوار درخواست را تأیید نکرد. بعداً دوباره تلاش کنید.")
-        if warmup or (allow_empty and not response.content):
+        if warmup:
             return {}
-        try:
-            payload = response.json()
-        except (ValueError, TypeError):
-            raise AuthError("پاسخ سرویس احراز هویت قابل شناسایی نیست.") from None
-        if not isinstance(payload, dict):
-            raise AuthError("پاسخ سرویس احراز هویت قابل شناسایی نیست.")
+        # The refresh endpoint may return a blank or plain OK body instead of JSON.
+        # Do not accept arbitrary HTML or unknown responses as successful refreshes.
+        if refresh and response.content.strip() in (b"", b"OK", b'"OK"'):
+            payload = {}
+        else:
+            try:
+                payload = response.json()
+            except (ValueError, TypeError):
+                raise AuthError("پاسخ سرویس احراز هویت قابل شناسایی نیست؛ نشست قبلی حذف نشد.") from None
+            if not isinstance(payload, dict):
+                raise AuthError("پاسخ سرویس احراز هویت قابل شناسایی نیست؛ نشست قبلی حذف نشد.")
+        # The web auth response may deliver its frontend token as a header
+        # rather than Set-Cookie. Only consume it from successful auth responses.
+        if (consume and payload.get("status") == "OK") or (refresh and payload.get("status") in ("OK", None)):
+            front = response.headers.get("front-token") or response.headers.get("Front-Token")
+            if front and front.lower() != "remove":
+                existing = [c for c in self.http.cookies if c.name == "sFrontToken"
+                            and c.domain in {"divar.ir", ".divar.ir"} and c.path == "/"]
+                if not any(c.value == front and (c.expires is None or c.expires > time.time()) for c in existing):
+                    # Avoid competing stale frontend cookies. Do not copy or
+                    # broaden any access/refresh cookie or modify API-only scope.
+                    for cookie in existing:
+                        self.http.cookies.clear(cookie.domain, cookie.path, cookie.name)
+                    import_cookie_payload(self.http.cookies, [{
+                        "name": "sFrontToken", "value": front, "domain": "divar.ir", "path": "/",
+                        "domain_specified": False, "secure": True, "http_only": False,
+                        "same_site": "Lax", "expires": None,
+                    }])
+            elif front and front.lower() == "remove":
+                raise AuthError("دیوار نشست را پایان داده است؛ دوباره وارد شوید.", expired=True)
         return payload
 
     def _page(self, number, fields=None):
@@ -245,7 +269,7 @@ class DivarAuthClient:
         result = self._request("POST", API + "/v8/authenticate/signinup/code/consume",
                                headers={"Accept": "application/json", "rid": "passwordless",
                                         "st-auth-mode": "cookie", "x-standard-divar-error": "true"},
-                               body={"preAuthSessionId": preauth, "deviceId": device, "userInputCode": code})
+                               body={"preAuthSessionId": preauth, "deviceId": device, "userInputCode": code}, consume=True)
         if result.get("status") != "OK":
             raise AuthError("ورود تأیید نشد. کد تازه دریافت کنید.")
         identity = result.get("user") or {}
@@ -259,7 +283,11 @@ class DivarAuthClient:
         cookies = cookie_payload(self.http.cookies)
         if not any(c["name"] == "sAccessToken" for c in cookies):
             raise AuthError("دیوار نشست قابل استفاده صادر نکرد. ورود ثبت نشد.")
-        return AuthSession(phone, cookies)
+        session = AuthSession(phone, cookies)
+        expiry = session.access_expiry()
+        if expiry is not None and expiry <= time.time():
+            raise AuthError("نشست صادرشده منقضی است؛ دوباره وارد شوید.", expired=True)
+        return session
 
     def check_session(self, session: AuthSession):
         """One user-initiated refresh; a rejection never triggers another account."""
@@ -267,7 +295,7 @@ class DivarAuthClient:
         if not any(c["name"] == "sRefreshToken" for c in cookie_payload(self.http.cookies)):
             raise AuthError("نشست قابل تمدید نیست. دوباره وارد شوید.", expired=True)
         result = self._request("POST", API + "/v8/authenticate/session/refresh",
-                               headers={"Accept": "application/json", "rid": "session", "st-auth-mode": "cookie"}, allow_empty=True)
+                               headers={"Accept": "application/json", "rid": "session", "st-auth-mode": "cookie"}, refresh=True)
         if result.get("status") not in ("OK", None):
             raise AuthError("نشست در دیوار تأیید نشد؛ دوباره وارد شوید.", expired=True)
         # A session refresh may return a JSON body or an empty success response.

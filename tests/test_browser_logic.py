@@ -102,3 +102,38 @@ class BrowserLogicTests(TestCase):
         self.assertEqual(injected[0]["domain"], ".divar.ir")
         self.assertEqual(len(updates), 1)
         self.assertFalse(seen)
+
+    def test_preview_injects_cookies_before_navigation_and_closes(self):
+        from tempfile import TemporaryDirectory
+        from divarscraper.browser import open_account_browser
+        from divarscraper.divar_auth import AuthSession
+        events, profiles, updates = [], [], []
+        stop = Event()
+        session = AuthSession("09120000000", [
+            dict(name="sAccessToken", value="fake", domain=".divar.ir", path="/",
+                 secure=True, http_only=True, domain_specified=True, expires=None)])
+        class PreviewPage(Page):
+            def goto(self, url, **kwargs):
+                events.append("navigate")
+                self.url = url
+                return type("Response", (), {"status": 200})()
+            def wait_for_timeout(self, ms):
+                stop.set()
+        @contextmanager
+        def browser(path):
+            profiles.append(path)
+            ctx = Context([], False)
+            ctx.pages.append(PreviewPage([], False))
+            ctx.add_cookies = lambda cookies: events.append(("cookies", cookies))
+            ctx.cookies = lambda: [dict(name="sAccessToken", value="fake",
+                                        domain=".divar.ir", path="/", expires=-1,
+                                        secure=True, httpOnly=True)]
+            yield ctx
+            events.append("closed")
+        with TemporaryDirectory() as directory:
+            with patch("divarscraper.browser.open_browser", browser):
+                open_account_browser(Path(directory)/"guest-profile", session, stop, lambda _: None, updates.append)
+            self.assertFalse(profiles[0].exists())
+        self.assertEqual(events[0][0], "cookies")
+        self.assertEqual(events[0][1][0]["value"], "fake")
+        self.assertEqual(events[1:], ["navigate", "closed"])

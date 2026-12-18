@@ -223,7 +223,7 @@ class LoginDialog(QDialog):
                 self.primary.setText("تأیید کد و ورود")
                 self.resend.show()
             else:
-                self.saved_record = self.vault.put(job.result)
+                self.saved_record = self.vault.put(job.result, select=True)
                 self.close_client()
                 super().accept()
         except VaultError as exc:
@@ -259,6 +259,7 @@ class CheckDialog(QDialog):
         self.vault, self.record, self.throttle, self.client_factory = vault, record, throttle, client_factory
         self.worker = None
         self.updated = False
+        self.closing = False
         self.setModal(True)
         self.setObjectName("setup")
         self.setWindowTitle("بررسی نشست")
@@ -273,9 +274,9 @@ class CheckDialog(QDialog):
         self.action = button("بررسی اعتبار نشست")
         self.action.clicked.connect(self.begin)
         layout.addWidget(self.action)
-        self.done = button("بستن", "secondary")
-        self.done.clicked.connect(self.reject)
-        layout.addWidget(self.done)
+        self.close_button = button("بستن", "secondary")
+        self.close_button.clicked.connect(self.reject)
+        layout.addWidget(self.close_button)
 
     def begin(self):
         if self.worker:
@@ -284,7 +285,6 @@ class CheckDialog(QDialog):
             self.status.setText(f"دیوار اخیراً درخواست‌ها را محدود کرده است؛ {self.throttle.remaining()} ثانیه صبر کنید.")
             return
         self.action.setEnabled(False)
-        self.done.setEnabled(False)
         self.status.setText("در حال بررسی نشست…")
         def check():
             client = self.client_factory()
@@ -314,15 +314,22 @@ class CheckDialog(QDialog):
         finally:
             job.result = None
             job.deleteLater()
-            self.done.setEnabled(True)
-            self.action.setEnabled(False)
+            self.close_button.setEnabled(True)
+            self.action.setEnabled(not self.closing and bool(job.error))
+            if self.closing:
+                QDialog.done(self, QDialog.DialogCode.Rejected)
 
     def reject(self):
-        if not self.worker:
-            super().reject()
+        if self.worker is not None:
+            self.closing = True
+            self.close_button.setEnabled(False)
+            self.status.setText("در حال پایان درخواست؛ پنجره خودکار بسته می‌شود…")
+            return
+        QDialog.done(self, QDialog.DialogCode.Rejected)
 
     def closeEvent(self, event):
         if self.worker is not None:
+            self.reject()
             event.ignore()
         else:
             super().closeEvent(event)

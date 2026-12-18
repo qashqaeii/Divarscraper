@@ -116,3 +116,45 @@ class AuthTests(unittest.TestCase):
             DivarAuthClient(http).check_session(record)
         self.assertTrue(ctx.exception.expired)
         self.assertEqual(len(http.calls), 1)
+
+    def test_frontend_token_from_successful_response_is_available_to_browser(self):
+        from divarscraper.browser import _browser_cookies
+        def issued_front(http):
+            response = issued(http)
+            response.headers["front-token"] = "synthetic-frontend-token"
+            return response
+        http = FakeHttp(flow(FakeResponse({"action": {"type": "COMPLETE_OTP_AUTHENTICATION"}}), issued_front))
+        client = DivarAuthClient(http)
+        client.request_code(PHONE)
+        result = client.verify_code("123456")
+        front = next(c for c in _browser_cookies(result) if c["name"] == "sFrontToken")
+        self.assertEqual(front["value"], "synthetic-frontend-token")
+        self.assertEqual(front["domain"], "divar.ir")
+        self.assertFalse(front["httpOnly"])
+        self.assertTrue(front["secure"])
+
+    def test_plain_ok_refresh_and_unknown_body_preserve_fail_closed(self):
+        def plain(http):
+            resp = FakeResponse(headers={"front-token": "front-refreshed"})
+            resp.content = b"OK\n"
+            def not_json(): raise ValueError()
+            resp.json = not_json
+            return resp
+        client = DivarAuthClient(FakeHttp(flow(FakeResponse({"action": {"type": "COMPLETE_OTP_AUTHENTICATION"}}), issued)))
+        client.request_code(PHONE)
+        session = client.verify_code("123456")
+        refreshed = DivarAuthClient(FakeHttp([plain])).check_session(session)
+        self.assertTrue(any(c["name"] == "sFrontToken" and c["value"] == "front-refreshed" for c in refreshed.cookies))
+        resp = plain(None)
+        resp.content = b"<html>not an auth response</html>"
+        with self.assertRaises(AuthError) as ctx:
+            DivarAuthClient(FakeHttp([resp])).check_session(session)
+        self.assertFalse(ctx.exception.expired)
+
+    def test_blank_refresh_body(self):
+        client = DivarAuthClient(FakeHttp(flow(FakeResponse({"action": {"type": "COMPLETE_OTP_AUTHENTICATION"}}), issued)))
+        client.request_code(PHONE)
+        session = client.verify_code("123456")
+        response = FakeResponse()
+        response.content = b" \n"
+        self.assertEqual(DivarAuthClient(FakeHttp([response])).check_session(session).phone, PHONE)

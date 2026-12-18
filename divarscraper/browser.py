@@ -1,4 +1,4 @@
-"""Visible browser for bounded public listing collection. Login and checks use the API, not this module."""
+"""Isolated visible browser for user session preview and bounded public listing collection."""
 from contextlib import contextmanager
 import os
 import tempfile
@@ -193,6 +193,13 @@ def _extraction_browser(path, session=None, on_session=None):
             if not any(c["name"] == "sAccessToken" for c in cookies):
                 raise ProviderRestriction("نشست قابل استفاده نیست؛ از تنظیمات، اعتبار آن را بررسی کنید.")
             context.add_cookies(cookies)
+            # Do not silently continue as a guest if Chromium rejected the access cookies.
+            expected = {(c["name"], c["value"], c["domain"], c["path"])
+                        for c in cookies if c["name"] == "sAccessToken"}
+            received = {(c["name"], c["value"], c["domain"], c["path"])
+                        for c in context.cookies() if c["name"] == "sAccessToken"}
+            if not expected.issubset(received):
+                raise ProviderRestriction("مرورگر کوکی نشست را نپذیرفت. لطفاً نشست را بررسی کنید.")
             try:
                 yield context
             finally:
@@ -205,6 +212,56 @@ def _extraction_browser(path, session=None, on_session=None):
                         fresh = None
                     if fresh is not None:
                         on_session(fresh)
+
+
+
+def open_account_browser(path, session, stop, notify, on_session=None):
+    """Open the site with the explicitly selected session, before the first navigation.
+
+    Stay open until the user closes Chromium or asks to stop. No login actions are
+    performed by the browser worker. Save only same-account session updates.
+    """
+    from playwright.sync_api import Error as PlaywrightError
+    last = session
+
+    def capture(fresh):
+        nonlocal last
+        if on_session is not None and last.same_identity(fresh) and fresh.cookies != last.cookies:
+            on_session(fresh)
+            last = fresh
+
+    check_stop(stop)
+    with _extraction_browser(path, session, capture) as ctx:
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        check_stop(stop)
+        notify("در حال باز کردن دیوار با نشست انتخاب‌شده…")
+        try:
+            response = page.goto("https://divar.ir/s/tehran", wait_until="domcontentloaded", timeout=25000)
+        except PlaywrightError:
+            if stop.is_set() or page.is_closed():
+                return "مرورگر بسته شد؛ نشست محلی برای استفاده بعدی محفوظ است."
+            raise
+        if response is not None and response.status >= 400:
+            raise ProviderRestriction("دیوار صفحه را باز نکرد؛ نشست و ارتباط اینترنت را بررسی کنید.")
+        if not is_divar_url(page.url):
+            raise ProviderRestriction("مرورگر به خارج از دامنه دیوار هدایت شد.")
+        notify("دیوار با نشست ذخیره‌شده باز شد؛ برای شروع استخراج، پنجره مرورگر را ببندید.")
+        # Playwright's sync loop must be pumped to see a window being closed.
+        # Capture legitimate refreshes while the window is alive.
+        while not stop.is_set():
+            try:
+                pages = ctx.pages
+                if not pages:
+                    break
+                fresh = _snapshot(ctx, last)
+                if fresh is not None:
+                    capture(fresh)
+                pages[0].wait_for_timeout(500)
+            except PlaywrightError:
+                if not ctx.pages or all(p.is_closed() for p in ctx.pages):
+                    break
+                raise
+    return "مرورگر بسته شد؛ نشست محلی برای استفاده بعدی محفوظ است."
 
 
 
