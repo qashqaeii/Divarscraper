@@ -352,7 +352,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
-    app = QApplication(sys.argv)
+    app = QApplication.instance() or QApplication(sys.argv)
     app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
     path = profile_dir()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
