@@ -7,3 +7,8 @@ build/
 .env
 *.xlsx
 .pytest_cache/
+sessions/
+session*.json
+storage_state*.json
+divar-profile/
+*.sqlite3
