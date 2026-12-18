@@ -23,7 +23,7 @@ jobs:
       - run: python -m compileall -q divarscraper tests
       - run: python -m unittest discover -s tests -v
       - name: Native GUI smoke test
-        run: python -c "from pathlib import Path; import tempfile; from PySide6.QtWidgets import QApplication; from divarscraper.__main__ import MainWindow; app=QApplication([]); d=tempfile.TemporaryDirectory(); w=MainWindow(Path(d.name)/'profile'); assert w.pages.count()==7; w.close(); d.cleanup()"
+        run: python -c "from pathlib import Path; import tempfile; from PySide6.QtWidgets import QApplication; from divarscraper.__main__ import MainWindow; from divarscraper.theme import install_theme; app=QApplication([]); install_theme(app); d=tempfile.TemporaryDirectory(); w=MainWindow(Path(d.name)/'profile'); assert w.pages.count()==7; w.close(); d.cleanup()"
   build:
     needs: test
     runs-on: windows-latest
@@ -36,18 +36,27 @@ jobs:
       - name: Build application with local Chrome bootstrap
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name Divarscraper --paths . --collect-all playwright divarscraper/launcher.py
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name Divarscraper --paths . --collect-all playwright --icon "divarscraper/assets/app-icon.ico" --add-data "divarscraper/assets:divarscraper/assets" divarscraper/launcher.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path "dist/Divarscraper/Divarscraper.exe")) { throw "Windows EXE missing" }
           if (!(Test-Path "dist/Divarscraper/_internal/playwright")) { throw "Playwright driver missing" }
+          foreach ($asset in @("app-icon.png", "dashboard-cover.jpg", "setup-cover.jpg", "Vazirmatn-Regular.ttf", "divar-source.png")) {
+            if (!(Test-Path "dist/Divarscraper/_internal/divarscraper/assets/$asset")) { throw "Packaged asset missing: $asset" }
+          }
       - name: Build setup
         shell: pwsh
         run: |
-          @'
+          $version = python -c "from divarscraper import __version__; print(__version__)"
+          $setup = @'
           [Setup]
           AppId=Divarscraper
           AppName=Divarscraper
-          AppVersion=0.3.0
+          AppVersion=__APP_VERSION__
+          WizardStyle=modern
+          SetupIconFile=divarscraper\assets\app-icon.ico
+          WizardImageFile=divarscraper\assets\installer-wizard.bmp
+          WizardSmallImageFile=divarscraper\assets\installer-small.bmp
+          UninstallDisplayIcon={app}\Divarscraper.exe
           DefaultDirName={localappdata}\Programs\Divarscraper
           DefaultGroupName=Divarscraper
           PrivilegesRequired=lowest
@@ -62,7 +71,8 @@ jobs:
           [Icons]
           Name: "{group}\Divarscraper"; Filename: "{app}\Divarscraper.exe"
           Name: "{autodesktop}\Divarscraper"; Filename: "{app}\Divarscraper.exe"
-          '@ | Set-Content -Encoding utf8 setup.iss
+          '@
+          $setup.Replace('__APP_VERSION__', $version) | Set-Content -Encoding utf8 setup.iss
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc setup.iss
