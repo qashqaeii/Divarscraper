@@ -1,0 +1,92 @@
+name: Windows installer
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt pyinstaller
+      - run: python -m unittest discover -s tests -v
+      - name: Build application
+        shell: pwsh
+        run: |
+          @'
+          import sys
+          import subprocess
+          if "--install-browser" in sys.argv:
+              from playwright.__main__ import main
+              sys.argv = ["playwright", "install", "chromium"]
+              main()
+          else:
+              from pathlib import Path
+              from PySide6.QtWidgets import QApplication, QMessageBox
+              from playwright.sync_api import sync_playwright
+              with sync_playwright() as pw:
+                  installed = Path(pw.chromium.executable_path).exists()
+              if not installed:
+                  app = QApplication([])
+                  if QMessageBox.question(None, "Divarscraper", "Chromium is required. Download now?") != QMessageBox.StandardButton.Yes:
+                      sys.exit(0)
+                  if subprocess.call([sys.executable, "--install-browser"]) != 0:
+                      QMessageBox.critical(None, "Divarscraper", "Browser installation failed.")
+                      sys.exit(1)
+                  del app
+              from divarscraper.__main__ import main
+              sys.exit(main())
+          '@ | Set-Content -Encoding utf8 launcher.py
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name Divarscraper --collect-all playwright launcher.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build setup
+        shell: pwsh
+        run: |
+          @'
+          [Setup]
+          AppId=Divarscraper
+          AppName=Divarscraper
+          AppVersion=0.2.0
+          DefaultDirName={localappdata}\Programs\Divarscraper
+          DefaultGroupName=Divarscraper
+          PrivilegesRequired=lowest
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          OutputDir=installer
+          OutputBaseFilename=Divarscraper-Setup
+          Compression=lzma2
+          SolidCompression=yes
+          [Files]
+          Source: "dist\Divarscraper\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+          [Icons]
+          Name: "{group}\Divarscraper"; Filename: "{app}\Divarscraper.exe"
+          Name: "{autodesktop}\Divarscraper"; Filename: "{app}\Divarscraper.exe"
+          '@ | Set-Content -Encoding utf8 setup.iss
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc setup.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Divarscraper-Windows-Setup
+          path: installer/Divarscraper-Setup.exe
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Divarscraper-Windows-Setup
+      - run: gh release create "$GITHUB_REF_NAME" Divarscraper-Setup.exe --repo "$GITHUB_REPOSITORY" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
