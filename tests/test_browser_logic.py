@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import Event
 from unittest import TestCase
 from unittest.mock import patch
-from divarscraper.browser import ProviderRestriction, StopRequested, extract, wait_for_login
+from divarscraper.browser import ProviderRestriction, StopRequested, extract, _extraction_browser
 
 
 class Locator:
@@ -76,18 +76,29 @@ class BrowserLogicTests(TestCase):
         self.assertEqual(len(seen), 2)
         self.assertEqual(len(rows), 1)
 
-    def test_login_uses_same_profile_and_official_origin(self):
-        seen, paths, messages = [], [], []
-        done = Event()
-        done.set()
+    def test_selected_session_isolated(self):
+        from tempfile import TemporaryDirectory
+        from divarscraper.divar_auth import AuthSession
+        seen, paths, injected, updates = [], [], [], []
+        session = AuthSession("09120000000", [
+            dict(name="sAccessToken", value="fake", domain=".divar.ir", path="/",
+                 secure=True, http_only=True, domain_specified=True, expires=None)])
         @contextmanager
         def browser(path):
             paths.append(path)
-            yield Context(seen, False)
-        profile = Path("isolated-user-profile")
-        with patch("divarscraper.browser.open_browser", browser):
-            result = wait_for_login(profile, done, Event(), messages.append)
-        self.assertEqual(paths, [profile])
-        self.assertEqual(seen, ["https://divar.ir"])
-        self.assertIn("اعتبار ورود در خود دیوار", result)
-        self.assertEqual(len(messages), 1)
+            context = Context(seen, False)
+            context.add_cookies = injected.extend
+            context.cookies = lambda: [dict(name="sAccessToken", value="fake",
+                domain=".divar.ir", path="/", expires=-1, secure=True, httpOnly=True)]
+            yield context
+        with TemporaryDirectory() as directory:
+            profile = Path(directory) / "guest-profile"
+            with patch("divarscraper.browser.open_browser", browser):
+                with _extraction_browser(profile, session, updates.append):
+                    pass
+            self.assertNotEqual(paths[0], profile)
+            self.assertFalse(paths[0].exists())
+        self.assertEqual(len(injected), 1)
+        self.assertEqual(injected[0]["domain"], ".divar.ir")
+        self.assertEqual(len(updates), 1)
+        self.assertFalse(seen)

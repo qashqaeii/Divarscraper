@@ -1,0 +1,118 @@
+"""Auth contract tests use synthetic responses exclusively; no SMS/network."""
+import unittest
+from requests.cookies import RequestsCookieJar
+from divarscraper.divar_auth import AuthError, DivarAuthClient, normalize_phone, normalize_otp
+
+PHONE = "09120000000"
+
+class FakeResponse:
+    def __init__(self, value=None, status=200, headers=None):
+        self.payload = value if value is not None else {}
+        self.status_code = status
+        self.content = b"{}"
+        self.headers = headers or {}
+    def json(self):
+        return self.payload
+
+class FakeHttp:
+    def __init__(self, responses):
+        self.responses = iter(responses)
+        self.calls = []
+        self.headers = {}
+        self.cookies = RequestsCookieJar()
+    def request(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        response = next(self.responses)
+        if callable(response):
+            return response(self)
+        return response
+    def close(self):
+        pass
+
+def issued(http):
+    http.cookies.set("sAccessToken", "test-token", domain=".divar.ir", path="/", secure=True, rest={"HttpOnly": None})
+    http.cookies.set("sRefreshToken", "test-refresh", domain=".divar.ir", path="/", secure=True, rest={"HttpOnly": None})
+    http.cookies.set("sAccessToken", "untrusted", domain="unrelated.example", path="/")
+    return FakeResponse({"status": "OK", "user": {"phoneNumber": PHONE}})
+
+def flow(*tail):
+    return [FakeResponse(), FakeResponse(), FakeResponse({"pre_auth_session_id": {"str": {"value": "pre"}}, "device_id": "device"}), *tail]
+
+class AuthTests(unittest.TestCase):
+    def test_number_and_code_validation(self):
+        self.assertEqual(normalize_phone("+۹۸ ۹۱۲ ۰۰۰ ۰۰۰۰"), PHONE)
+        self.assertEqual(normalize_otp("۱۲۳۴۵۶"), "123456")
+        for bad in ("123", "abcdef", "+12345"):
+            with self.assertRaises(AuthError):
+                normalize_otp(bad)
+        with self.assertRaises(AuthError):
+            normalize_phone("12345")
+
+    def test_normal_flow_and_refresh(self):
+        http = FakeHttp(flow(FakeResponse({"action": {"type": "COMPLETE_OTP_AUTHENTICATION"}}), issued))
+        client = DivarAuthClient(http)
+        self.assertEqual(client.request_code(PHONE), PHONE)
+        self.assertEqual(len(http.calls), 3)
+        result = client.verify_code("123456")
+        self.assertEqual(len(http.calls), 5)
+        self.assertEqual([x[2]["json"]["specification"]["page"] for x in http.calls[1:4]], [0,1,2])
+        self.assertTrue(http.calls[-1][1].endswith("/code/consume"))
+        self.assertEqual({c["name"] for c in result.cookies}, {"sAccessToken", "sRefreshToken"})
+        self.assertTrue(all(c["domain"] == ".divar.ir" for c in result.cookies))
+        self.assertNotIn("test-token", repr(result))
+        self.assertTrue(all(not call[2]["allow_redirects"] for call in http.calls))
+        refresh_http = FakeHttp([FakeResponse({"status": "OK"})])
+        self.assertEqual(DivarAuthClient(refresh_http).check_session(result).phone, PHONE)
+        self.assertEqual(len(refresh_http.calls), 1)
+
+    def test_restriction_stops_before_consume(self):
+        http = FakeHttp(flow(FakeResponse(status=429, headers={"Retry-After": "600"})))
+        client = DivarAuthClient(http)
+        client.request_code(PHONE)
+        with self.assertRaises(AuthError) as err:
+            client.verify_code("123456")
+        self.assertEqual(err.exception.retry_after, 600)
+        self.assertEqual(len(http.calls), 4)
+        with self.assertRaises(AuthError):
+            client.verify_code("123456")
+        self.assertEqual(len(http.calls), 4)
+
+    def test_no_completion_action_means_no_consume(self):
+        http = FakeHttp(flow(FakeResponse({"action": {"type": "OTHER"}})))
+        client = DivarAuthClient(http)
+        client.request_code(PHONE)
+        with self.assertRaises(AuthError):
+            client.verify_code("123456")
+        self.assertEqual(len(http.calls), 4)
+
+    def test_expired_code_no_api_call(self):
+        now = [0]
+        http = FakeHttp(flow())
+        client = DivarAuthClient(http, clock=lambda: now[0])
+        client.request_code(PHONE)
+        now[0] = 1000
+        with self.assertRaises(AuthError) as ctx:
+            client.verify_code("123456")
+        self.assertTrue(ctx.exception.expired)
+        self.assertEqual(len(http.calls), 3)
+
+    def test_account_mismatch_rejected(self):
+        def mismatch(http):
+            issued(http)
+            return FakeResponse({"status": "OK", "user": {"phoneNumber": "09121111111"}})
+        http = FakeHttp(flow(FakeResponse({"action": {"type": "COMPLETE_OTP_AUTHENTICATION"}}), mismatch))
+        client = DivarAuthClient(http)
+        client.request_code(PHONE)
+        with self.assertRaises(AuthError):
+            client.verify_code("123456")
+
+    def test_refresh_rejection_is_expired(self):
+        http = FakeHttp(flow(FakeResponse({"action": {"type":"COMPLETE_OTP_AUTHENTICATION"}}), issued))
+        client = DivarAuthClient(http)
+        client.request_code(PHONE)
+        record = client.verify_code("123456")
+        http = FakeHttp([FakeResponse(status=401)])
+        with self.assertRaises(AuthError) as ctx:
+            DivarAuthClient(http).check_session(record)
+        self.assertTrue(ctx.exception.expired)
+        self.assertEqual(len(http.calls), 1)

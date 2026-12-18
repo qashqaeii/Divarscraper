@@ -12,3 +12,8 @@ session*.json
 storage_state*.json
 divar-profile/
 *.sqlite3
+
+*.vault
+.vault-*
+guest-profile/
+divar-run-*/

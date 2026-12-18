@@ -123,3 +123,58 @@ class DesktopUiTests(unittest.TestCase):
                 if dialog.worker:
                     dialog.worker.requestInterruption()
                     dialog.worker.wait(1000)
+
+    def test_api_login_modal_and_saved_account_table(self):
+        from divarscraper.login_dialog import LoginDialog, AuthThrottle, CheckDialog
+        from divarscraper.session_vault import SessionVault
+        from test_session_vault import TestProtector, sample
+        calls = []
+        class FakeClient:
+            def request_code(self, phone):
+                calls.append(("request", phone))
+                return phone
+            def verify_code(self, code):
+                calls.append(("verify", code))
+                return sample()
+            def check_session(self, session):
+                calls.append(("check", session.phone))
+                return session
+            def close(self):
+                pass
+        with TemporaryDirectory() as directory:
+            w = MainWindow(Path(directory) / "profile")
+            w.vault = SessionVault(Path(directory)/"s.vault", TestProtector())
+            throttle = AuthThrottle()
+            dialog = LoginDialog(w.vault, throttle, w, client_factory=FakeClient)
+            dialog.show()
+            try:
+                self.assertFalse(dialog.primary.isEnabled())
+                dialog.phone.setText("۰۹۱۲۰۰۰۰۰۰۰")
+                dialog.consent.setChecked(True)
+                self.assertTrue(dialog.primary.isEnabled())
+                dialog.primary.click()
+                self.settle(lambda: dialog.worker is None)
+                self.assertEqual(dialog.phase, "otp")
+                self.assertTrue(dialog.otp.isVisible())
+                self.assertFalse(dialog.primary.isEnabled())
+                dialog.otp.setText("۱۲۳۴۵۶")
+                self.assertTrue(dialog.primary.isEnabled())
+                dialog.primary.click()
+                self.settle(lambda: dialog.worker is None)
+                self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+                self.assertIsNotNone(w.vault.active)
+                w.refresh_profile_status()
+                self.assertEqual(w.sessions_table.rowCount(), 1)
+                self.assertEqual(w.sessions_table.item(0, 0).text(), "09120000000")
+                self.assertEqual(w.sessions_table.item(0, 1).text(), w.vault.active.short_id)
+                self.assertNotIn("fake-credential", w.sessions_table.item(0, 1).text())
+                checker = CheckDialog(w.vault, w.vault.active, AuthThrottle(), w, client_factory=FakeClient)
+                checker.show()
+                checker.action.click()
+                self.settle(lambda: checker.worker is None)
+                self.assertTrue(checker.updated)
+                checker.done.click()
+                self.assertEqual(calls, [("request", "09120000000"), ("verify", "123456"), ("check", "09120000000")])
+            finally:
+                dialog.close()
+                w.close()

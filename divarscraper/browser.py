@@ -1,10 +1,7 @@
-"""Visible browser, per-user profile and bounded public listing collection.
-
-The site itself handles authentication and OTP. No cookie/token inspection,
-contact endpoint, CAPTCHA solving, or automated login is implemented.
-"""
+"""Visible browser for bounded public listing collection. Login and checks use the API, not this module."""
 from contextlib import contextmanager
 import os
+import tempfile
 from pathlib import Path
 from threading import Event
 
@@ -62,7 +59,7 @@ def check_stop(stop: Event):
 
 def check_provider(page, status=None):
     if status in {401, 403, 429}:
-        raise ProviderRestriction("دیوار دسترسی را محدود کرده است؛ استخراج متوقف شد. وضعیت حساب را در مرورگر بررسی کنید.")
+        raise ProviderRestriction("دیوار دسترسی را محدود کرده است؛ استخراج متوقف شد. وضعیت حساب را در تنظیمات بررسی کنید.")
     if status is not None and status >= 500:
         raise ProviderRestriction("سرویس دیوار موقتاً در دسترس نیست؛ بعداً دوباره تلاش کنید.")
     if not is_divar_url(page.url):
@@ -87,24 +84,6 @@ def navigate(page, url, stop):
     status = response.status if response else None
     check_provider(page, status)
     return status
-
-
-def wait_for_login(path, done: Event, stop: Event, notify):
-    """User enters mobile + OTP on divar.ir, not inside the application."""
-    from time import monotonic
-    with open_browser(path) as ctx:
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto("https://divar.ir", wait_until="domcontentloaded", timeout=25000)
-        notify("در پنجره دیوار، «دیوار من» را باز کنید و ورود را تمام کنید؛ سپس دکمه پایان ورود را بزنید.")
-        deadline = monotonic() + 600
-        while monotonic() < deadline:
-            check_stop(stop)
-            if done.is_set():
-                return "پروفایل مرورگر ذخیره شد؛ اعتبار ورود در خود دیوار مشخص می‌شود."
-            if not ctx.pages:
-                raise StopRequested()
-            ctx.pages[0].wait_for_timeout(200)
-        raise UnrecognizedPage("مهلت ورود به پایان رسید. در صورت نیاز دوباره پنجره ورود را باز کنید.")
 
 
 def collect_links(page, limit, stop, notify):
@@ -155,11 +134,85 @@ def parse_visible_listing(page, url, city):
     return Listing.from_visible(url, title, city, fields)
 
 
-def extract(path, city, query, limit, stop, notify, on_item, on_progress):
+def _browser_cookies(session):
+    from .divar_auth import COOKIE_DOMAINS, COOKIE_NAMES
+    import time
+    cookies = []
+    for c in session.cookies:
+        if c.get("domain") not in COOKIE_DOMAINS or c.get("name") not in COOKIE_NAMES:
+            continue
+        if c.get("expires") is not None and c["expires"] <= time.time():
+            continue
+        cookie = {k: c[k] for k in ("name", "value", "domain", "path")}
+        cookie["httpOnly"] = bool(c.get("http_only"))
+        cookie["secure"] = bool(c.get("secure"))
+        if c.get("expires") is not None:
+            cookie["expires"] = c["expires"]
+        if c.get("same_site") in ("Lax", "Strict", "None"):
+            cookie["sameSite"] = c["same_site"]
+        # Never change host-only cookie scope or copy a cookie to another domain.
+        if not c.get("domain_specified") and cookie["domain"].startswith("."):
+            continue
+        cookies.append(cookie)
+    return cookies
+
+
+def _snapshot(context, session):
+    from .divar_auth import AuthSession, COOKIE_DOMAINS, COOKIE_NAMES
+    import time
+    cookies = []
+    for c in context.cookies():
+        if c["domain"] not in COOKIE_DOMAINS or c["name"] not in COOKIE_NAMES or not c["value"]:
+            continue
+        expires = c.get("expires", -1)
+        if expires >= 0 and expires <= time.time():
+            continue
+        cookies.append(dict(name=c["name"], value=c["value"], domain=c["domain"], path=c["path"],
+                            expires=expires if expires >= 0 else None, secure=c.get("secure", False),
+                            domain_specified=c["domain"].startswith("."), http_only=c.get("httpOnly", False),
+                            same_site=c.get("sameSite")))
+    if any(c["name"] == "sAccessToken" for c in cookies):
+        fresh = AuthSession(session.phone, cookies)
+        if session.same_identity(fresh):
+            return fresh
+    return None
+
+
+@contextmanager
+def _extraction_browser(path, session=None, on_session=None):
+    if session is None:
+        with open_browser(path) as context:
+            yield context
+        return
+    # Fresh isolated browser for this specific explicit session; no old profile
+    # or other account can leak into the run. Only server-issued cookies enter it.
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix="divar-run-", dir=path.parent) as temp:
+        with open_browser(Path(temp)) as context:
+            cookies = _browser_cookies(session)
+            if not any(c["name"] == "sAccessToken" for c in cookies):
+                raise ProviderRestriction("نشست قابل استفاده نیست؛ از تنظیمات، اعتبار آن را بررسی کنید.")
+            context.add_cookies(cookies)
+            try:
+                yield context
+            finally:
+                # The browser can legitimately refresh its own credentials while
+                # browsing; retain only the same account's allowlisted cookies.
+                if on_session is not None:
+                    try:
+                        fresh = _snapshot(context, session)
+                    except Exception:
+                        fresh = None
+                    if fresh is not None:
+                        on_session(fresh)
+
+
+
+def extract(path, city, query, limit, stop, notify, on_item, on_progress, session=None, on_session=None):
     if not 1 <= limit <= MAX_LISTINGS:
         raise ValueError("تعداد آگهی‌ها خارج از محدوده است.")
     url = search_url(city, query)
-    with open_browser(path) as ctx:
+    with _extraction_browser(path, session, on_session) as ctx:
         search = ctx.pages[0] if ctx.pages else ctx.new_page()
         status = navigate(search, url, stop)
         if status is not None and status >= 400:

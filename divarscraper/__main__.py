@@ -1,6 +1,6 @@
 """Native RTL desktop with a single worker and isolated browser profile."""
 from pathlib import Path
-import shutil
+import time
 import sys
 from threading import Event
 
@@ -13,9 +13,11 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from .browser import (ProviderRestriction, StopRequested, UnrecognizedPage,
-                      extract, profile_dir, wait_for_login)
+                      extract, profile_dir)
 from .listings import MAX_LISTINGS, Listing, export_xlsx, search_url, canonical_listing_url
 from .theme import asset, button, card, Cover, icon_label, install_theme, label, note
+from .session_vault import SessionVault, VaultError
+from .login_dialog import LoginDialog, CheckDialog, AuthThrottle
 from . import __version__
 
 PAGES = ["میز کار", "استخراج از دیوار", "نتایج", "تاریخچه", "بازاریابی", "کیف پول", "تنظیمات"]
@@ -30,27 +32,27 @@ class BrowserWorker(QThread):
     item = Signal(object)
     progress = Signal(int, int, int)
     outcome = Signal(str)
+    session_updated = Signal(object)
 
-    def __init__(self, path: Path, mode: str, search=None, parent=None):
+    def __init__(self, path: Path, search, session_record=None, parent=None):
         super().__init__(parent)
-        self.path, self.mode, self.search = path, mode, search
-        self.stop_event, self.login_done = Event(), Event()
+        self.path, self.search, self.session_record = path, search, session_record
+        self.stop_event = Event()
 
     def run(self):
         try:
-            if self.mode == "login":
-                result = wait_for_login(self.path, self.login_done, self.stop_event, self.notice.emit)
-            else:
-                city, query, limit = self.search
-                result = extract(self.path, city, query, limit, self.stop_event,
-                                 self.notice.emit, self.item.emit, self.progress.emit)
+            city, query, limit = self.search
+            record = self.session_record
+            result = extract(self.path, city, query, limit, self.stop_event,
+                             self.notice.emit, self.item.emit, self.progress.emit,
+                             session=record.session if record else None,
+                             on_session=self.session_updated.emit if record else None)
         except StopRequested:
             result = "عملیات متوقف شد؛ نتایج دریافت‌شده حفظ شده‌اند."
         except (ProviderRestriction, UnrecognizedPage, ValueError) as exc:
             result = str(exc)
         except Exception:
-            # Never include browser exception internals, profile paths or credentials in logs/UI.
-            result = ("مرورگر بسته شد یا اجرای آن با خطا مواجه شد. از نسخه نصب‌شده برنامه و آماده بودن مرورگر اطمینان حاصل کنید. نتایج قبلی محفوظ است.")
+            result = "اجرای مرورگر با خطا مواجه شد. نتایج قبلی محفوظ است."
         self.outcome.emit(result)
 
 
@@ -69,6 +71,8 @@ class MainWindow(QMainWindow):
     def __init__(self, path: Path):
         super().__init__()
         self.path = path
+        self.vault = SessionVault(path.parent / "divar-sessions.vault")
+        self.auth_throttle = AuthThrottle()
         self.worker = None
         self.rows: list[Listing] = []
         self.setWindowTitle("دیوار اسکرپر | Divarscraper")
@@ -234,7 +238,7 @@ class MainWindow(QMainWindow):
         metrics.setSpacing(12)
         for glyph, caption, field, initial in (
             ("results", "آگهی‌های این اجرا", "dashboard_count", "۰"),
-            ("shield", "پروفایل مرورگر", "dashboard_profile", "ایجاد نشده"),
+            ("shield", "حساب دیوار", "dashboard_profile", "متصل نیست"),
             ("download", "خروجی", "dashboard_export", "Excel"),
         ):
             frame = card()
@@ -257,7 +261,7 @@ class MainWindow(QMainWindow):
         self.shortcut_layout = shortcuts
         shortcuts.setSpacing(12)
         for glyph, title, description, target in (
-            ("shield", "مدیریت نشست دیوار", "ورود امن در مرورگر اصلی دیوار", 6),
+            ("shield", "مدیریت نشست دیوار", "ورود با شماره و کد تأیید", 6),
             ("results", "نتایج جست‌وجو", "بازکردن آگهی‌ها و دریافت فایل اکسل", 2),
         ):
             frame = card()
@@ -402,80 +406,199 @@ class MainWindow(QMainWindow):
         content.addWidget(frame, 1)
 
     def build_settings(self):
-        content = self.page("تنظیمات و نشست دیوار", "ورود و نگهداری نشست در مرورگر اختصاصی برنامه.")
-        profile = card()
-        box = card_layout(profile, 20, 13)
+        content = self.page("تنظیمات و نشست دیوار", "مدیریت حساب‌های متصل، ورود با پیامک و بررسی اعتبار نشست.")
+        frame = card()
+        box = card_layout(frame, 20, 13)
         identity = QHBoxLayout()
-        identity.addWidget(icon_label("divar-source.png", 50))
+        identity.addWidget(icon_label("divar-source.png", 45))
         intro = QVBoxLayout()
         intro.setSpacing(2)
-        intro.addWidget(section("حساب دیوار"))
+        intro.addWidget(section("نشست‌های حساب دیوار"))
         self.profile_status = note("")
         intro.addWidget(self.profile_status)
         identity.addLayout(intro, 1)
-        box.addLayout(identity)
-        box.addWidget(note("شماره موبایل و کد پیامک را فقط در صفحه رسمی دیوار وارد کنید. برنامه کد OTP، کوکی یا توکن شما را دریافت یا به سرور منتقل نمی‌کند."))
-        self.login = button("ورود / بررسی نشست در مرورگر دیوار")
+        self.login = button("افزودن حساب +")
         self.login.clicked.connect(self.start_login)
-        self.done = button("پایان ورود و بستن مرورگر", "secondary")
-        self.done.setEnabled(False)
-        self.done.clicked.connect(self.finish_login)
-        row = QHBoxLayout()
-        row.addWidget(self.login, 1)
-        row.addWidget(self.done, 1)
-        box.addLayout(row)
-        self.login_status = note("پروفایل محلی همان کاربر ویندوز حفظ می‌شود، مگر اینکه آن را حذف کنید.")
-        box.addWidget(self.login_status)
-        content.addWidget(profile)
-        safety = card()
-        safe_box = card_layout(safety, 20, 10)
-        safe_box.addWidget(section("حریم خصوصی و مدیریت پروفایل"))
-        safe_box.addWidget(note("حذف پروفایل، اطلاعات محلی این نشست را پاک می‌کند. برای ورود دوباره باید در دیوار احراز هویت کنید."))
-        self.forget = button("حذف پروفایل و خروج از نشست محلی", "danger")
+        identity.addWidget(self.login)
+        box.addLayout(identity)
+        self.sessions_table = QTableWidget(0, 4)
+        self.sessions_table.setHorizontalHeaderLabels(["شماره موبایل", "شناسه نشست", "آخرین تأیید", "وضعیت"])
+        self.sessions_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.sessions_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.sessions_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.sessions_table.setAlternatingRowColors(True)
+        self.sessions_table.setShowGrid(False)
+        self.sessions_table.verticalHeader().hide()
+        self.sessions_table.verticalHeader().setDefaultSectionSize(45)
+        self.sessions_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.sessions_table.setMinimumHeight(155)
+        self.sessions_table.setMaximumHeight(260)
+        self.sessions_table.itemSelectionChanged.connect(self.session_actions)
+        box.addWidget(self.sessions_table)
+        self.session_empty = note("هنوز حسابی ثبت نشده است؛ «افزودن حساب» را انتخاب کنید.")
+        box.addWidget(self.session_empty)
+        actions = QHBoxLayout()
+        self.use_session = button("انتخاب حساب", "secondary")
+        self.use_session.clicked.connect(self.activate_session)
+        self.check_session = button("بررسی نشست", "secondary")
+        self.check_session.clicked.connect(self.verify_session)
+        self.relogin = button("ورود مجدد", "secondary")
+        self.relogin.clicked.connect(self.reconnect_session)
+        self.forget = button("حذف نشست", "danger")
         self.forget.clicked.connect(self.forget_profile)
-        safe_box.addWidget(self.forget, 0, Qt.AlignmentFlag.AlignLeft)
-        content.addWidget(safety)
+        for widget in (self.use_session, self.check_session, self.relogin, self.forget):
+            actions.addWidget(widget, 1)
+        box.addLayout(actions)
+        self.login_status = note("کد پیامک ذخیره نمی‌شود. اطلاعات نشست به‌صورت رمزنگاری‌شده در حساب ویندوز شما نگهداری می‌شود.")
+        box.addWidget(self.login_status)
+        content.addWidget(frame)
         content.addStretch()
 
+    def selected_record(self):
+        selected = self.sessions_table.selectionModel().selectedRows()
+        if not selected:
+            return None
+        cell = self.sessions_table.item(selected[0].row(), 0)
+        return self.vault.records.get(cell.data(Qt.ItemDataRole.UserRole)) if cell else None
+
+    def session_actions(self):
+        row = self.selected_record()
+        enabled = row is not None and not self.worker and not self.vault.error
+        for widget in (self.check_session, self.relogin, self.forget):
+            widget.setEnabled(enabled)
+        self.use_session.setEnabled(enabled and row.id != self.vault.active_id and row.status == "verified")
+
     def refresh_profile_status(self):
-        exists = self.path.is_dir() and any(self.path.iterdir())
-        message = "پروفایل محلی وجود دارد؛ اعتبار ورود در خود دیوار بررسی می‌شود." if exists else "هنوز پروفایل مرورگر ایجاد نشده است."
+        from datetime import datetime
+        active = self.vault.active
+        if self.vault.error:
+            message = self.vault.error
+        elif active:
+            expired = active.status == "expired"
+            expiry = active.session.access_expiry()
+            stale = expired or (expiry is not None and expiry <= time.time())
+            message = f"حساب انتخاب‌شده: {active.phone} — " + ("نیازمند بررسی نشست" if stale else "نشست ذخیره شده")
+        elif self.vault.records:
+            message = "یک حساب را از جدول انتخاب کنید."
+        else:
+            message = "حساب دیوار متصل نیست."
         self.profile_status.setText(message)
         self.session_indicator.setText(message)
-        self.dashboard_profile.setText("پروفایل موجود" if exists else "ایجاد نشده")
+        self.dashboard_profile.setText(active.phone if active else "متصل نیست")
+        selected = self.selected_record()
+        key = selected.id if selected else self.vault.active_id
+        self.sessions_table.blockSignals(True)
+        self.sessions_table.setRowCount(0)
+        selected_row = None
+        for row_index, record in enumerate(self.vault.records.values()):
+            self.sessions_table.insertRow(row_index)
+            expires = record.session.access_expiry()
+            stale = record.status == "expired" or (expires is not None and expires <= time.time())
+            status = "نیازمند بررسی" if stale else "ذخیره شده"
+            if record.id == self.vault.active_id:
+                status += " • انتخاب‌شده"
+            try:
+                checked = datetime.fromisoformat(record.checked_at).astimezone().strftime("%Y/%m/%d  %H:%M")
+            except (TypeError, ValueError):
+                checked = "—"
+            for col, value in enumerate((record.phone, record.short_id, checked, status)):
+                item = QTableWidgetItem(value)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if col == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, record.id)
+                if col == 3:
+                    item.setForeground(QBrush(QColor("#a62632" if stale else "#276c51")))
+                self.sessions_table.setItem(row_index, col, item)
+            if record.id == key:
+                selected_row = row_index
+        if selected_row is not None:
+            self.sessions_table.selectRow(selected_row)
+        self.sessions_table.blockSignals(False)
+        self.session_empty.setVisible(not self.vault.records)
+        self.login.setEnabled(not self.worker and not self.vault.error)
+        self.session_actions()
 
-    def set_busy(self, busy, mode=None):
-        for widget in (self.start, self.login, self.forget, self.city, self.query, self.limit, self.permission):
+    def activate_session(self):
+        record = self.selected_record()
+        if not record or self.worker:
+            return
+        try:
+            self.vault.select(record.id)
+            self.login_status.setText("حساب انتخاب شد؛ عملیات بعدی تنها با همین نشست انجام می‌شود.")
+        except VaultError as exc:
+            self.login_status.setText(str(exc))
+        self.refresh_profile_status()
+
+    def start_login(self, _checked=False, *, phone=""):
+        if self.worker or self.vault.error:
+            return
+        dialog = LoginDialog(self.vault, self.auth_throttle, self, phone=phone)
+        dialog.exec()
+        if dialog.saved_record:
+            self.login_status.setText("ورود تأیید شد و نشست رمزنگاری‌شده ذخیره شد.")
+        self.refresh_profile_status()
+        dialog.deleteLater()
+
+    def reconnect_session(self):
+        record = self.selected_record()
+        if record:
+            self.start_login(phone=record.phone)
+
+    def verify_session(self):
+        record = self.selected_record()
+        if not record or self.worker:
+            return
+        dialog = CheckDialog(self.vault, record, self.auth_throttle, self)
+        dialog.exec()
+        if dialog.updated:
+            self.login_status.setText("نتیجه بررسی نشست در جدول به‌روز شد.")
+        self.refresh_profile_status()
+        dialog.deleteLater()
+
+    def set_busy(self, busy):
+        for widget in (self.start, self.login, self.city, self.query, self.limit, self.permission):
             widget.setEnabled(not busy)
         self.slug.setEnabled(not busy and not bool(self.city.currentData()))
-        self.stop.setEnabled(busy and mode == "search")
-        self.done.setEnabled(busy and mode == "login")
+        self.stop.setEnabled(busy)
+        self.sessions_table.setEnabled(not busy)
+        for widget in (self.use_session, self.check_session, self.relogin, self.forget):
+            widget.setEnabled(False)
+        if not busy:
+            self.session_actions()
 
-    def launch(self, mode, search=None):
+    def launch(self, search):
         if self.worker is not None:
             return
-        self.set_busy(True, mode)
-        self.worker = BrowserWorker(self.path, mode, search, self)
-        status = self.login_status if mode == "login" else self.search_status
-        self.worker.notice.connect(status.setText)
-        self.worker.outcome.connect(status.setText)
+        record = self.vault.active
+        self.worker = BrowserWorker(self.path.parent / "guest-profile", search, record, self)
+        self.set_busy(True)
+        self.worker.notice.connect(self.search_status.setText)
+        self.worker.outcome.connect(self.search_status.setText)
         self.worker.item.connect(self.append_result)
         self.worker.progress.connect(self.on_progress)
+        if record:
+            self.worker.session_updated.connect(lambda session, key=record.id: self.persist_session_update(key, session))
         self.worker.finished.connect(self.worker_finished)
         self.worker.start()
 
-    def start_login(self):
-        self.login_status.setText("در حال باز کردن مرورگر اختصاصی…")
-        self.launch("login")
-
-    def finish_login(self):
-        if self.worker and self.worker.mode == "login":
-            self.worker.login_done.set()
-            self.done.setEnabled(False)
+    def persist_session_update(self, key, session):
+        try:
+            self.vault.update_cookies(key, session)
+        except VaultError as exc:
+            self.login_status.setText(str(exc))
 
     def start_search(self):
         if self.worker:
             return
+        active = self.vault.active
+        if self.vault.error or (self.vault.records and active is None):
+            QMessageBox.warning(self, "نشست دیوار", "ابتدا یک حساب معتبر را در تنظیمات انتخاب کنید.")
+            return
+        if active:
+            expiry = active.session.access_expiry()
+            if active.status == "expired" or (expiry is not None and expiry <= time.time()):
+                QMessageBox.warning(self, "بررسی نشست", "اعتبار نشست نیازمند بررسی است. از تنظیمات، نشست را بررسی کنید.")
+                return
         if not self.permission.isChecked():
             QMessageBox.warning(self, "تأیید مجوز", "ابتدا رعایت محدودیت‌های دیوار و داشتن مجوز لازم را تأیید کنید.")
             return
@@ -499,13 +622,12 @@ class MainWindow(QMainWindow):
         self.bar.setFormat("%p%")
         self.bar.setRange(0, 0)
         self.search_status.setText("در حال باز کردن نتایج جست‌وجو…")
-        self.launch("search", (city, query, self.limit.value()))
+        self.launch((city, query, self.limit.value()))
 
     def stop_worker(self):
         if self.worker:
             self.worker.stop_event.set()
             self.stop.setEnabled(False)
-            self.done.setEnabled(False)
 
     def worker_finished(self):
         worker, self.worker = self.worker, None
@@ -564,17 +686,18 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "خطای ذخیره", "دسترسی نوشتن فایل را بررسی کنید.")
 
     def forget_profile(self):
-        if self.worker:
+        record = self.selected_record()
+        if self.worker or not record:
             return
-        if QMessageBox.question(self, "حذف نشست", "پروفایل اختصاصی این برنامه حذف می‌شود و برای ورود باید دوباره در دیوار احراز هویت کنید. ادامه می‌دهید؟") != QMessageBox.StandardButton.Yes:
+        if QMessageBox.question(self, "حذف نشست",
+                                "نشست این شماره فقط از این برنامه حذف می‌شود. برای ورود دوباره باید کد پیامک دریافت کنید. ادامه می‌دهید؟") != QMessageBox.StandardButton.Yes:
             return
         try:
-            if self.path.is_dir():
-                shutil.rmtree(self.path)
-            self.refresh_profile_status()
-            self.login_status.setText("پروفایل محلی حذف شد. برای ابطال همه نشست‌ها از خود دیوار استفاده کنید.")
-        except OSError:
-            QMessageBox.warning(self, "خطا", "بستن مرورگر و تلاش مجدد برای حذف پروفایل لازم است.")
+            self.vault.remove(record.id)
+            self.login_status.setText("نشست محلی حذف شد. برای ابطال نشست سمت سرویس از امکانات دیوار استفاده کنید.")
+        except VaultError as exc:
+            self.login_status.setText(str(exc))
+        self.refresh_profile_status()
 
     def closeEvent(self, event):
         if self.worker and self.worker.isRunning():
