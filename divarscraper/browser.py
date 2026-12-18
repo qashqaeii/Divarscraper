@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Event
 
 from .listings import MAX_LISTINGS, Listing, is_divar_url, search_url, unique_listings, canonical_listing_url
+from .chrome_runtime import chrome_path
 
 
 class StopRequested(Exception):
@@ -34,8 +35,16 @@ def open_browser(path: Path):
     from playwright.sync_api import Error as PlaywrightError, sync_playwright
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     with sync_playwright() as pw:
-        # Browser-managed storage (cookies/localStorage), never serialized or uploaded.
-        ctx = pw.chromium.launch_persistent_context(str(path), headless=False, chromium_sandbox=True, locale="fa-IR", viewport={"width": 1180, "height": 830})
+        executable = chrome_path()
+        if executable is None and not getattr(__import__("sys"), "frozen", False):
+            # Source users may install the official Playwright Chromium separately.
+            default = Path(pw.chromium.executable_path)
+            if default.is_file():
+                executable = default
+        if executable is None:
+            raise FileNotFoundError("مرورگر Chrome نصب نشده است؛ برنامه را از فایل نصبی جدید اجرا کنید.")
+        # Browser-managed storage stays inside the user-specific profile.
+        ctx = pw.chromium.launch_persistent_context(str(path), executable_path=str(executable), headless=False, chromium_sandbox=True, locale="fa-IR", viewport={"width": 1180, "height": 830})
         try:
             yield ctx
         finally:
