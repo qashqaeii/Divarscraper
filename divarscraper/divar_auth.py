@@ -196,7 +196,8 @@ class DivarAuthClient:
         unknown = f"پاسخ سرویس احراز هویت قابل شناسایی نیست (HTTP {status}, {kind})؛ نشست قبلی حذف نشد."
         # The refresh endpoint may return a blank or plain OK body instead of JSON.
         # Do not accept arbitrary HTML or unknown responses as successful refreshes.
-        if refresh and response.content.strip() in (b"", b"OK", b'"OK"', b"null") and status == 204:
+        if refresh and response.content.strip() in (b"", b"OK", b'"OK"'):
+            # Explicit acknowledgements are supported for both HTTP 200 and 204.
             payload = {}
         else:
             try:
