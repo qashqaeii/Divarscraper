@@ -132,11 +132,11 @@ def parse_visible_listing(page, url, city):
         row.querySelector('.kt-unexpandable-row__value, .kt-group-row-item__value')?.innerText || ''
     ])""")
     contact_button = page.locator("button.post-actions__get-contact")
-    if contact_button:
-        print('yes')
+    button_exists = contact_button.count() > 0
+    print("Contact button exists:", button_exists)
+    print("Contact button enabled:", button_exists and contact_button.first.is_enabled())
     phone_exists = page.locator('a[href^="tel:"]').count() > 0
-    if phone_exists:
-        print("شماره تماس وجود دارد:", phone_exists)
+    print("شماره تماس وجود دارد:", phone_exists)
     return Listing.from_visible(url, title, city, fields)
 
 
