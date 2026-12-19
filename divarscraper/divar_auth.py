@@ -186,10 +186,14 @@ class DivarAuthClient:
             raise AuthError("دیوار درخواست را محدود کرده است؛ کمی صبر کنید و دوباره تلاش کنید.", retry_after=delay)
         if status in (401, 410):
             raise AuthError("نشست یا درخواست تأیید منقضی شده است؛ دوباره وارد شوید.", expired=True)
-        if status != 200:
+        if status != 200 and not (refresh and status == 204):
             raise AuthError("دیوار درخواست را تأیید نکرد. بعداً دوباره تلاش کنید.")
         if warmup:
             return {}
+        # Report only safe response metadata, never response bodies or credentials.
+        content_type = response.headers.get("Content-Type", "").split(";")[0].lower()
+        kind = {"text/html": "HTML", "application/json": "JSON", "text/plain": "TEXT"}.get(content_type, "OTHER")
+        unknown = f"پاسخ سرویس احراز هویت قابل شناسایی نیست (HTTP {status}, {kind})؛ نشست قبلی حذف نشد."
         # The refresh endpoint may return a blank or plain OK body instead of JSON.
         # Do not accept arbitrary HTML or unknown responses as successful refreshes.
         if refresh and response.content.strip() in (b"", b"OK", b'"OK"'):
@@ -198,9 +202,9 @@ class DivarAuthClient:
             try:
                 payload = response.json()
             except (ValueError, TypeError):
-                raise AuthError("پاسخ سرویس احراز هویت قابل شناسایی نیست؛ نشست قبلی حذف نشد.") from None
+                raise AuthError(unknown) from None
             if not isinstance(payload, dict):
-                raise AuthError("پاسخ سرویس احراز هویت قابل شناسایی نیست؛ نشست قبلی حذف نشد.")
+                raise AuthError(unknown)
         # The web auth response may deliver its frontend token as a header
         # rather than Set-Cookie. Only consume it from successful auth responses.
         if (consume and payload.get("status") == "OK") or (refresh and payload.get("status") in ("OK", None)):
@@ -297,7 +301,7 @@ class DivarAuthClient:
         result = self._request("POST", API + "/v8/authenticate/session/refresh",
                                headers={"Accept": "application/json", "rid": "session", "st-auth-mode": "cookie"}, refresh=True)
         if result.get("status") not in ("OK", None):
-            raise AuthError("نشست در دیوار تأیید نشد؛ دوباره وارد شوید.", expired=True)
+            raise AuthError("تمدید نشست تأیید نشد؛ نشست قبلی حفظ شد. پاسخ سرویس نیازمند بررسی است.")
         # A session refresh may return a JSON body or an empty success response.
         fresh = self._session(session.phone)
         if not session.same_identity(fresh):
