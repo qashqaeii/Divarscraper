@@ -5,7 +5,8 @@ from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QProgressBar, QVBoxLayout
 
 from divarscraper.chrome_runtime import chrome_path, install_chrome
-from divarscraper.theme import Cover, button, icon_label, install_theme, label, note
+from divarscraper.theme import (Cover, button, icon_label, install_theme, label, note,
+                                 asset, application_icon, prepare_process_identity)
 
 
 class BrowserInstallWorker(QThread):
@@ -30,6 +31,7 @@ class BrowserSetupDialog(QDialog):
         super().__init__()
         self.setObjectName("setup")
         self.setWindowTitle("آماده‌سازی Divarscraper")
+        self.setWindowIcon(application_icon())
         self.setMinimumSize(720, 435)
         self.resize(790, 465)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
@@ -164,9 +166,46 @@ def ensure_chrome(app: QApplication) -> bool:
         app.setQuitOnLastWindowClosed(previous)
 
 
+def package_smoke_test(app: QApplication):
+    """Offline check of the actual packaged runtime; never downloads or logs in."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from PySide6.QtGui import QFontDatabase, QPixmap
+    from playwright.sync_api import sync_playwright
+    from divarscraper.__main__ import MainWindow
+
+    for name in ("app-icon.ico", "app-icon.png", "dashboard-cover.jpg",
+                 "setup-cover.jpg", "divar-source.png"):
+        if not asset(name).is_file() or QPixmap(str(asset(name))).isNull():
+            raise RuntimeError(f"Package asset unavailable: {name}")
+    if app.windowIcon().isNull() or "Vazirmatn" not in QFontDatabase.families():
+        raise RuntimeError("Package branding could not be loaded")
+    # Starting the bundled Node/Playwright driver does not start Chromium or
+    # access the network; missing driver files still fail the test.
+    with sync_playwright() as pw:
+        if pw.chromium.name != "chromium":
+            raise RuntimeError("Playwright driver unavailable")
+        # A round-trip to the driver, without any outgoing HTTP request.
+        request_context = pw.request.new_context()
+        request_context.dispose()
+    with TemporaryDirectory() as directory:
+        setup = BrowserSetupDialog()
+        window = MainWindow(Path(directory) / "profile")
+        if setup.windowIcon().isNull() or window.windowIcon().isNull() or window.pages.count() != 7:
+            raise RuntimeError("Packaged GUI smoke test failed")
+        window.close()
+        setup.close()
+    return 0
+
+
 def main():
+    identity_ready = prepare_process_identity()
     app = QApplication.instance() or QApplication(sys.argv)
     install_theme(app)
+    if "--package-smoke-test" in sys.argv[1:]:
+        if not identity_ready:
+            return 2
+        return package_smoke_test(app)
     if not ensure_chrome(app):
         return 1
     from divarscraper.__main__ import main as desktop_main

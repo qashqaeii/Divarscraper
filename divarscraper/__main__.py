@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from .browser import (ProviderRestriction, StopRequested, UnrecognizedPage,
                       extract, profile_dir, open_account_browser)
 from .listings import MAX_LISTINGS, Listing, export_xlsx, search_url, canonical_listing_url
-from .theme import asset, button, card, Cover, icon_label, install_theme, label, note
+from .theme import asset, button, card, Cover, icon_label, install_theme, label, note, application_icon, prepare_process_identity
 from .session_vault import SessionVault, VaultError
 from .login_dialog import LoginDialog, CheckDialog, AuthThrottle
 from . import __version__
@@ -87,7 +87,7 @@ class MainWindow(QMainWindow):
         self.closing = False
         self.rows: list[Listing] = []
         self.setWindowTitle("دیوار اسکرپر | Divarscraper")
-        self.setWindowIcon(QIcon(str(asset("app-icon.png"))))
+        self.setWindowIcon(application_icon())
         self.resize(1240, 800)
         self.setMinimumSize(820, 570)
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
@@ -774,6 +774,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    prepare_process_identity()
     app = QApplication.instance() or QApplication(sys.argv)
     install_theme(app)
     path = profile_dir()

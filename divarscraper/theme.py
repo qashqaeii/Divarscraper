@@ -1,5 +1,6 @@
 """Shared visual system for the installed desktop and first-run browser setup."""
 from pathlib import Path
+import sys
 
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QFont, QFontDatabase, QIcon, QPainter, QPainterPath, QPixmap
@@ -7,6 +8,7 @@ from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QWidget
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 ACCENT = "#982a37"
+APP_USER_MODEL_ID = "WebScraper.Divarscraper"
 
 STYLE = """
 QWidget { color: #292429; font-size: 13px; }
@@ -80,7 +82,31 @@ def asset(name: str) -> Path:
     return ASSETS / name
 
 
+def prepare_process_identity():
+    """Match the Windows shortcut identity before creating any top-level window."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        set_id = ctypes.WinDLL("shell32").SetCurrentProcessExplicitAppUserModelID
+        set_id.argtypes = [ctypes.c_wchar_p]
+        set_id.restype = ctypes.c_long
+        return set_id(APP_USER_MODEL_ID) == 0
+    except (AttributeError, OSError):
+        # The program remains usable if the shell API is unavailable.
+        return False
+
+
+def application_icon():
+    """Use the Windows multi-resolution ICO; the PNG is an offline fallback."""
+    icon = QIcon(str(asset("app-icon.ico")))
+    return icon if not icon.isNull() else QIcon(str(asset("app-icon.png")))
+
+
 def install_theme(app: QApplication):
+    app.setApplicationName("Divarscraper")
+    app.setApplicationDisplayName("Divarscraper")
+    app.setOrganizationName("WebScraper")
     app.setStyle("Fusion")
     for name in ("Vazirmatn-Regular.ttf", "Vazirmatn-Bold.ttf"):
         path = asset(name)
@@ -89,7 +115,7 @@ def install_theme(app: QApplication):
     families = QFontDatabase.families()
     app.setFont(QFont("Vazirmatn" if "Vazirmatn" in families else "Segoe UI", 10))
     app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-    app.setWindowIcon(QIcon(str(asset("app-icon.png"))))
+    app.setWindowIcon(application_icon())
     style = STYLE
     for token, name in (("__CHECK__", "check-white.png"), ("__DOWN__", "arrow-down.png"), ("__UP__", "arrow-up.png")):
         style = style.replace(token, asset(name).as_posix())

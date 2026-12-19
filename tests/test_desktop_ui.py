@@ -41,6 +41,24 @@ class DesktopUiTests(unittest.TestCase):
         self.assertTrue(asset("Vazirmatn-OFL.txt").is_file())
         self.assertTrue(asset("app-icon.ico").is_file())
 
+    def test_multi_resolution_application_icon(self):
+        import struct
+        from divarscraper.theme import application_icon
+        data = asset("app-icon.ico").read_bytes()
+        reserved, kind, count = struct.unpack_from("<HHH", data)
+        self.assertEqual((reserved, kind), (0, 1))
+        frames = set()
+        for i in range(count):
+            width, height, _, _, _, _, length, offset = struct.unpack_from("<BBBBHHII", data, 6 + 16 * i)
+            frames.add((width or 256, height or 256))
+            self.assertLessEqual(offset + length, len(data))
+        self.assertEqual(frames, {(n, n) for n in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)})
+        icon = application_icon()
+        self.assertFalse(icon.isNull())
+        for size in (16, 32, 48, 256):
+            self.assertFalse(icon.pixmap(size, size).isNull())
+        self.assertFalse(self.app.windowIcon().isNull())
+
     def test_navigation_search_and_result_views(self):
         with TemporaryDirectory() as directory:
             w = MainWindow(Path(directory) / "profile")

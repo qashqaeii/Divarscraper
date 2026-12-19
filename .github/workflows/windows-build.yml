@@ -33,16 +33,24 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt pyinstaller
-      - name: Build application with local Chrome bootstrap
+      - name: Build single-file application with embedded icon
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name Divarscraper --paths . --collect-all playwright --icon "divarscraper/assets/app-icon.ico" --add-data "divarscraper/assets:divarscraper/assets" divarscraper/launcher.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name Divarscraper --paths . --collect-all playwright --icon "divarscraper/assets/app-icon.ico" --add-data "divarscraper/assets:divarscraper/assets" divarscraper/launcher.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!(Test-Path "dist/Divarscraper/Divarscraper.exe")) { throw "Windows EXE missing" }
-          if (!(Test-Path "dist/Divarscraper/_internal/playwright")) { throw "Playwright driver missing" }
-          foreach ($asset in @("app-icon.png", "dashboard-cover.jpg", "setup-cover.jpg", "Vazirmatn-Regular.ttf", "divar-source.png")) {
-            if (!(Test-Path "dist/Divarscraper/_internal/divarscraper/assets/$asset")) { throw "Packaged asset missing: $asset" }
-          }
+          if (!(Test-Path "dist/Divarscraper.exe" -PathType Leaf)) { throw "Windows EXE missing" }
+          $output = @(Get-ChildItem dist -Force)
+          if ($output.Count -ne 1 -or $output[0].Name -ne "Divarscraper.exe") { throw "Onefile build contains extra files" }
+          python deploy/verify_windows_icon.py dist/Divarscraper.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify packaged executable without browser downloads
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path "dist/Divarscraper.exe") -ArgumentList "--package-smoke-test" -PassThru
+          if (!$p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw "Packaged smoke test timed out" }
+          if ($p.ExitCode -ne 0) { throw "Packaged smoke test failed: $($p.ExitCode)" }
       - name: Build setup
         shell: pwsh
         run: |
@@ -56,7 +64,7 @@ jobs:
           SetupIconFile=divarscraper\assets\app-icon.ico
           WizardImageFile=divarscraper\assets\installer-wizard.bmp
           WizardSmallImageFile=divarscraper\assets\installer-small.bmp
-          UninstallDisplayIcon={app}\Divarscraper.exe
+          UninstallDisplayIcon={app}\Divarscraper.exe,0
           DefaultDirName={localappdata}\Programs\Divarscraper
           DefaultGroupName=Divarscraper
           PrivilegesRequired=lowest
@@ -66,11 +74,23 @@ jobs:
           OutputBaseFilename=Divarscraper-Setup
           Compression=lzma2
           SolidCompression=yes
+          CloseApplications=yes
+          RestartApplications=no
+          [InstallDelete]
+          ; Remove only the legacy PyInstaller bundle, not user data or Chromium.
+          Type: filesandordirs; Name: "{app}\_internal"; Check: IsLegacyBundle
           [Files]
-          Source: "dist\Divarscraper\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+          Source: "dist\Divarscraper.exe"; DestDir: "{app}"; Flags: ignoreversion
           [Icons]
-          Name: "{group}\Divarscraper"; Filename: "{app}\Divarscraper.exe"
-          Name: "{autodesktop}\Divarscraper"; Filename: "{app}\Divarscraper.exe"
+          Name: "{group}\Divarscraper"; Filename: "{app}\Divarscraper.exe"; IconFilename: "{app}\Divarscraper.exe"; IconIndex: 0; WorkingDir: "{app}"; AppUserModelID: "WebScraper.Divarscraper"
+          Name: "{autodesktop}\Divarscraper"; Filename: "{app}\Divarscraper.exe"; IconFilename: "{app}\Divarscraper.exe"; IconIndex: 0; WorkingDir: "{app}"; AppUserModelID: "WebScraper.Divarscraper"
+          [Code]
+          function IsLegacyBundle: Boolean;
+          begin
+            Result := FileExists(ExpandConstant('{app}\Divarscraper.exe')) and
+              DirExists(ExpandConstant('{app}\_internal\playwright')) and
+              DirExists(ExpandConstant('{app}\_internal\divarscraper\assets'));
+          end;
           '@
           $setup.Replace('__APP_VERSION__', $version) | Set-Content -Encoding utf8 setup.iss
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -81,6 +101,41 @@ jobs:
         shell: pwsh
         run: |
           if (!(Test-Path 'installer/Divarscraper-Setup.exe')) { throw 'Installer missing' }
+      - name: Test silent upgrade and installed shortcuts
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $appDir = Join-Path $env:RUNNER_TEMP "Divarscraper-install-test"
+          $userDir = Join-Path $env:LOCALAPPDATA "Divarscraper"
+          New-Item -ItemType Directory -Force "$appDir/_internal/playwright", "$appDir/_internal/divarscraper/assets", $userDir | Out-Null
+          Set-Content "$appDir/Divarscraper.exe" "legacy executable placeholder"
+          Set-Content "$appDir/_internal/divarscraper/assets/legacy.txt" "legacy payload"
+          $sentinel = Join-Path $userDir "ci-preserve-session-marker.txt"
+          Set-Content $sentinel "keep"
+          $setup = (Resolve-Path 'installer/Divarscraper-Setup.exe').Path
+          $p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=`"$appDir`"") -PassThru
+          if (!$p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw "Installer timed out" }
+          if ($p.ExitCode -ne 0) { throw "Installer returned $($p.ExitCode)" }
+          if (!(Test-Path $sentinel)) { throw "Upgrade deleted user data" }
+          if (Test-Path "$appDir/_internal") { throw "Legacy directory was not removed" }
+          $unexpected = @(Get-ChildItem $appDir -Force | Where-Object { $_.PSIsContainer -or ($_.Name -ne "Divarscraper.exe" -and $_.Name -notmatch '^unins[0-9]+\.(exe|dat|msg)$') })
+          if ($unexpected.Count) { throw "Unexpected installed files: $($unexpected.Name -join ', ')" }
+          $exe = Join-Path $appDir "Divarscraper.exe"
+          if (!(Test-Path $exe -PathType Leaf)) { throw "Installed EXE missing" }
+          python deploy/verify_windows_icon.py $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $shell = New-Object -ComObject WScript.Shell
+          $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+          $programs = [Environment]::GetFolderPath('Programs')
+          foreach ($lnk in @((Join-Path $desktop "Divarscraper.lnk"), (Join-Path $programs "Divarscraper/Divarscraper.lnk"))) {
+            if (!(Test-Path $lnk)) { throw "Shortcut missing: $lnk" }
+            $shortcut = $shell.CreateShortcut($lnk)
+            if ($shortcut.TargetPath -ne $exe -or (($shortcut.IconLocation -split ',')[0].Trim('"')) -ne $exe) { throw "Incorrect shortcut target/icon: $lnk" }
+          }
+          $p = Start-Process -FilePath $exe -ArgumentList "--package-smoke-test" -PassThru
+          if (!$p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw "Installed smoke test timed out" }
+          if ($p.ExitCode -ne 0) { throw "Installed smoke test failed: $($p.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:
           name: Divarscraper-Windows-Setup
