@@ -1,6 +1,7 @@
 """Native RTL desktop with a single worker and isolated browser profile."""
 from pathlib import Path
 import time
+import json
 import sys
 from threading import Event
 
@@ -166,11 +167,28 @@ class MainWindow(QMainWindow):
             for i in range(self.menu.count()):
                 self.menu.item(i).setSizeHint(QSize(150, 39 if self.height() < 650 else 43))
 
+    def update_province_field(self, *_):
+        self.city.blockSignals(True)
+        self.city.clear()
+        for ident, title, parent, level in self.places:
+            if level == 2 and parent == self.province.currentData():
+                self.city.addItem(title, ident)
+        self.city.blockSignals(False)
+        self.update_city_field()
+
     def update_city_field(self, *_):
-        other = not bool(self.city.currentData())
-        self.slug.setVisible(other)
-        self.slug_label.setVisible(other)
-        self.slug.setEnabled(other and self.worker is None)
+        self.region.clear()
+        self.region.addItem("تمام مناطق", None)
+        for ident, title, parent, level in self.places:
+            if level == 3 and parent == self.city.currentData():
+                self.region.addItem(title, ident)
+        self.region.setEnabled(self.region.count() > 1 and self.worker is None)
+        self.slug.setText(dict(CITIES).get(self.city.currentText(), ""))
+        self.slug.setVisible(True)
+        self.slug_label.setVisible(True)
+        self.slug.setEnabled(self.worker is None)
+        return
+
 
     def navigate(self, index):
         if not 0 <= index < len(PAGES):
@@ -301,9 +319,15 @@ class MainWindow(QMainWindow):
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(7)
+        self.places = json.loads(asset("places.json").read_text(encoding="utf-8"))["rows"]
+        self.province = QComboBox()
         self.city = QComboBox()
-        for title, slug in CITIES:
-            self.city.addItem(title, slug)
+        self.region = QComboBox()
+        for ident, title, parent, level in self.places:
+            if level == 1:
+                self.province.addItem(title, ident)
+        self.province.setCurrentIndex(self.province.findText("تهران"))
+        self.province.currentIndexChanged.connect(self.update_province_field)
         self.slug = QLineEdit()
         self.slug.setPlaceholderText("مانند tehran")
         self.slug.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
@@ -317,14 +341,18 @@ class MainWindow(QMainWindow):
         self.limit.setValue(20)
         grid.addWidget(label("عبارت جست‌وجو", "fieldLabel"), 0, 0, 1, 2)
         grid.addWidget(self.query, 1, 0, 1, 2)
-        for column, title, control in ((0, "شهر", self.city), (1, "حداکثر آگهی", self.limit)):
+        for column, title, control in ((0, "استان", self.province), (1, "شهر", self.city)):
             grid.addWidget(label(title, "fieldLabel"), 2, column)
             grid.addWidget(control, 3, column)
             grid.setColumnStretch(column, 1)
-        self.slug_label = label("شناسه شهر دیگر", "fieldLabel")
-        grid.addWidget(self.slug_label, 4, 0, 1, 2)
-        grid.addWidget(self.slug, 5, 0, 1, 2)
-        self.update_city_field()
+        grid.addWidget(label("منطقه (عبارت تکمیلی جست‌وجو)", "fieldLabel"), 4, 0)
+        grid.addWidget(self.region, 5, 0)
+        grid.addWidget(label("حداکثر آگهی", "fieldLabel"), 4, 1)
+        grid.addWidget(self.limit, 5, 1)
+        self.slug_label = label("شناسه شهر در دیوار (لاتین)", "fieldLabel")
+        grid.addWidget(self.slug_label, 6, 0, 1, 2)
+        grid.addWidget(self.slug, 7, 0, 1, 2)
+        self.update_province_field()
         formbox.addLayout(grid)
         self.permission = QCheckBox("مجوز لازم را دارم و محدودیت‌های دیوار را رعایت می‌کنم.")
         formbox.addWidget(self.permission)
@@ -613,9 +641,10 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def set_busy(self, busy):
-        for widget in (self.start, self.login, self.city, self.query, self.limit, self.permission):
+        for widget in (self.start, self.login, self.province, self.city, self.region, self.query, self.limit, self.permission):
             widget.setEnabled(not busy)
-        self.slug.setEnabled(not busy and not bool(self.city.currentData()))
+        self.slug.setEnabled(not busy)
+        self.region.setEnabled(not busy and self.region.count() > 1)
         self.stop.setEnabled(busy and self.worker is not None and self.worker.search is not None)
         self.sessions_table.setEnabled(not busy)
         for widget in (self.use_session, self.check_session, self.relogin, self.forget):
@@ -658,8 +687,10 @@ class MainWindow(QMainWindow):
         if not self.permission.isChecked():
             QMessageBox.warning(self, "تأیید مجوز", "ابتدا رعایت محدودیت‌های دیوار و داشتن مجوز لازم را تأیید کنید.")
             return
-        city = self.city.currentData() or self.slug.text().strip()
+        city = self.slug.text().strip()
         query = self.query.text()
+        if self.region.currentData() is not None:
+            query = f"{query} {self.region.currentText()}".strip()
         try:
             search_url(city, query)
         except ValueError as exc:
