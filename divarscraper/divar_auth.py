@@ -196,13 +196,15 @@ class DivarAuthClient:
         unknown = f"پاسخ سرویس احراز هویت قابل شناسایی نیست (HTTP {status}, {kind})؛ نشست قبلی حذف نشد."
         # The refresh endpoint may return a blank or plain OK body instead of JSON.
         # Do not accept arbitrary HTML or unknown responses as successful refreshes.
-        if refresh and response.content.strip() in (b"", b"OK", b'"OK"'):
+        if refresh and response.content.strip() in (b"", b"OK", b'"OK"', b"null") and status == 204:
             payload = {}
         else:
             try:
                 payload = response.json()
             except (ValueError, TypeError):
                 raise AuthError(unknown) from None
+            if refresh and payload == "OK":
+                payload = {"status": "OK"}
             if not isinstance(payload, dict):
                 raise AuthError(unknown)
         # The web auth response may deliver its frontend token as a header
@@ -295,6 +297,7 @@ class DivarAuthClient:
 
     def check_session(self, session: AuthSession):
         """One user-initiated refresh; a rejection never triggers another account."""
+        self.http.cookies.clear()
         import_cookie_payload(self.http.cookies, session.cookies)
         if not any(c["name"] == "sRefreshToken" for c in cookie_payload(self.http.cookies)):
             raise AuthError("نشست قابل تمدید نیست. دوباره وارد شوید.", expired=True)
@@ -305,7 +308,7 @@ class DivarAuthClient:
         # A session refresh may return a JSON body or an empty success response.
         fresh = self._session(session.phone)
         if not session.same_identity(fresh):
-            raise AuthError("هویت نشست پس از تمدید قابل تطبیق نیست؛ دوباره وارد شوید.", expired=True)
+            raise AuthError("هویت نشست پس از تمدید قابل تطبیق نیست؛ نشست قبلی حفظ شد.")
         expires = fresh.access_expiry()
         if expires is not None and expires <= time.time():
             raise AuthError("نشست منقضی شده است؛ دوباره وارد شوید.", expired=True)
