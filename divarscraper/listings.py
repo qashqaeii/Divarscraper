@@ -67,6 +67,18 @@ def search_url(city: str, query: str) -> str:
     return f"{ORIGIN}/s/{quote(city)}?{urlencode({'q': query})}"
 
 
+def validate_results_url(value: str) -> tuple[str, str]:
+    """Return the public results URL unchanged and its city slug."""
+    url = value.strip()
+    if (not url or any(ord(char) < 32 or ord(char) == 127 for char in url)
+            or "\\" in url or not is_divar_url(url)):
+        raise ValueError("لینک معتبر HTTPS دیوار را وارد کنید.")
+    parts = urlsplit(url).path.removesuffix("/").split("/")
+    if len(parts) < 3 or parts[:2] != ["", "s"] or not all(SLUG.fullmatch(part) for part in parts[2:]):
+        raise ValueError("لینک صفحه نتایج جست‌وجوی دیوار را وارد کنید؛ نه لینک یک آگهی.")
+    return url, parts[2]
+
+
 # Explicit public, non-contact labels only. Unknown rows are ignored.
 PRICE_LABELS = ("قیمت کل", "قیمت", "قیمت هر متر", "ودیعه", "اجارهٔ ماهانه", "اجاره ماهانه", "اجاره")
 FEATURE_LABELS = ("متراژ", "ساخت", "سال ساخت", "اتاق", "تعداد اتاق", "طبقه", "آسانسور", "پارکینگ", "انباری", "کارکرد", "مدل", "وضعیت کالا")

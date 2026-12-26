@@ -17,7 +17,7 @@ from .browser import (ProviderRestriction, StopRequested, UnrecognizedPage,
                       extract, profile_dir, open_account_browser)
 from .contacts import SessionRotation, fetch_listing_contact
 from .listings import (MAX_LISTINGS, CONTACT_STATUS, Listing, export_xlsx, search_url,
-                       canonical_listing_url)
+                       canonical_listing_url, validate_results_url)
 from .theme import asset, button, card, Cover, icon_label, install_theme, label, note, application_icon, prepare_process_identity
 from .session_vault import SessionVault, VaultError
 from .login_dialog import LoginDialog, CheckDialog, AuthThrottle
@@ -73,9 +73,10 @@ class BrowserWorker(QThread):
                 result = open_account_browser(self.path, session, self.stop_event,
                                               self.notice.emit, self.session_updated.emit)
             else:
-                city, query, limit = self.search
+                city, query, limit = self.search[:3]
+                url_options = {"results_url": self.search[3]} if len(self.search) == 4 else {}
                 contact_lookup = None
-                if self.sessions:
+                if self.sessions and not url_options:
                     ring = SessionRotation(self.sessions, refresh=self._refresh_session,
                                            on_session=self.session_updated.emit,
                                            on_auth_error=self.session_error.emit)
@@ -87,7 +88,7 @@ class BrowserWorker(QThread):
                                  self.notice.emit, self.item.emit, self.progress.emit,
                                  session=session,
                                  on_session=self.session_updated.emit if record else None,
-                                 contact_lookup=contact_lookup)
+                                 contact_lookup=contact_lookup, **url_options)
         except StopRequested:
             result = ("مرورگر بسته شد؛ نشست محلی محفوظ است." if self.search is None
                       else "عملیات متوقف شد؛ نتایج دریافت‌شده حفظ شده‌اند.")
@@ -358,6 +359,16 @@ class MainWindow(QMainWindow):
         formbox.addWidget(section("تنظیمات جست‌وجو"))
         self.session_indicator = note("")
         formbox.addWidget(self.session_indicator)
+        self.search_mode = QComboBox()
+        self.search_mode.addItem("جست‌وجو با عبارت", "query")
+        self.search_mode.addItem("جست‌وجو با لینک", "url")
+        formbox.addWidget(self.search_mode)
+        self.url_label = label("لینک صفحه نتایج دیوار", "fieldLabel")
+        self.results_url = QLineEdit()
+        self.results_url.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self.results_url.setPlaceholderText("https://divar.ir/s/tehran/...")
+        formbox.addWidget(self.url_label)
+        formbox.addWidget(self.results_url)
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(7)
@@ -381,13 +392,19 @@ class MainWindow(QMainWindow):
         self.limit = QSpinBox()
         self.limit.setRange(1, MAX_LISTINGS)
         self.limit.setValue(20)
-        grid.addWidget(label("عبارت جست‌وجو", "fieldLabel"), 0, 0, 1, 2)
+        query_label = label("عبارت جست‌وجو", "fieldLabel")
+        self.query_widgets = [query_label, self.query, self.province, self.city, self.region]
+        grid.addWidget(query_label, 0, 0, 1, 2)
         grid.addWidget(self.query, 1, 0, 1, 2)
         for column, title, control in ((0, "استان", self.province), (1, "شهر", self.city)):
-            grid.addWidget(label(title, "fieldLabel"), 2, column)
+            field_label = label(title, "fieldLabel")
+            self.query_widgets.append(field_label)
+            grid.addWidget(field_label, 2, column)
             grid.addWidget(control, 3, column)
             grid.setColumnStretch(column, 1)
-        grid.addWidget(label("منطقه (عبارت تکمیلی جست‌وجو)", "fieldLabel"), 4, 0)
+        region_label = label("منطقه (عبارت تکمیلی جست‌وجو)", "fieldLabel")
+        self.query_widgets.append(region_label)
+        grid.addWidget(region_label, 4, 0)
         grid.addWidget(self.region, 5, 0)
         grid.addWidget(label("حداکثر آگهی", "fieldLabel"), 4, 1)
         grid.addWidget(self.limit, 5, 1)
@@ -401,7 +418,12 @@ class MainWindow(QMainWindow):
         self.fetch_phones = QCheckBox("استخراج شماره تماس با گردش نشست‌ها")
         self.fetch_phones.setChecked(True)
         formbox.addWidget(self.fetch_phones)
-        formbox.addWidget(note("جزئیات عمومی از صفحه آگهی خوانده می‌شود. شماره فقط با نشست خودتان گرفته می‌شود. اگر چند نشست سالم باشد، هر آگهی با نشست بعدی درخواست می‌شود و نشستی که کپچا یا محدودیت بخورد تا پایان همین اجرا کنار گذاشته می‌شود."))
+        self.contact_note = note("جزئیات عمومی از صفحه آگهی خوانده می‌شود. شماره فقط با نشست خودتان گرفته می‌شود. اگر چند نشست سالم باشد، هر آگهی با نشست بعدی درخواست می‌شود و نشستی که کپچا یا محدودیت بخورد تا پایان همین اجرا کنار گذاشته می‌شود.")
+        formbox.addWidget(self.contact_note)
+        self.url_note = note("در این حالت فقط اطلاعات عمومی آگهی‌ها بررسی می‌شود.")
+        formbox.addWidget(self.url_note)
+        self.search_mode.currentIndexChanged.connect(self.update_search_mode)
+        self.update_search_mode()
         actions = QHBoxLayout()
         self.start = button("شروع بررسی آگهی‌ها")
         self.start.clicked.connect(self.start_search)
@@ -433,6 +455,20 @@ class MainWindow(QMainWindow):
         progress.addWidget(results, 0, Qt.AlignmentFlag.AlignLeft)
         content.addWidget(progress_card)
         content.addStretch()
+
+    def update_search_mode(self, *_):
+        url_mode = self.search_mode.currentData() == "url"
+        for widget in self.query_widgets:
+            widget.setVisible(not url_mode)
+        manual_slug = not url_mode and not dict(CITIES).get(self.city.currentText(), "")
+        self.slug.setVisible(manual_slug)
+        self.slug_label.setVisible(manual_slug)
+        self.slug.setEnabled(manual_slug and self.worker is None)
+        self.url_label.setVisible(url_mode)
+        self.results_url.setVisible(url_mode)
+        self.url_note.setVisible(url_mode)
+        self.fetch_phones.setVisible(not url_mode)
+        self.contact_note.setVisible(not url_mode)
 
     def build_results(self):
         content = self.page("نتایج آگهی‌ها", "جزئیات عمومی، لینک آگهی و خروجی قابل استفاده در اکسل.", scroll=False)
@@ -697,7 +733,7 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def set_busy(self, busy):
-        for widget in (self.start, self.login, self.province, self.city, self.region, self.query, self.limit, self.permission, self.fetch_phones):
+        for widget in (self.start, self.login, self.province, self.city, self.region, self.query, self.limit, self.permission, self.fetch_phones, self.search_mode, self.results_url):
             widget.setEnabled(not busy)
         self.slug.setEnabled(not busy and not self.slug.isHidden())
         self.region.setEnabled(not busy and self.region.count() > 1)
@@ -789,17 +825,23 @@ class MainWindow(QMainWindow):
         if not self.permission.isChecked():
             QMessageBox.warning(self, "تأیید مجوز", "ابتدا رعایت محدودیت‌های دیوار و داشتن مجوز لازم را تأیید کنید.")
             return
-        city = self.slug.text().strip()
-        query = self.query.text()
-        if self.region.currentData() is not None:
-            query = f"{query} {self.region.currentText()}".strip()
+        url_mode = self.search_mode.currentData() == "url"
         try:
-            search_url(city, query)
+            if url_mode:
+                url, city = validate_results_url(self.results_url.text())
+                search = (city, "", self.limit.value(), url)
+            else:
+                city = self.slug.text().strip()
+                query = self.query.text()
+                if self.region.currentData() is not None:
+                    query = f"{query} {self.region.currentText()}".strip()
+                search_url(city, query)
+                search = (city, query, self.limit.value())
         except ValueError as exc:
             QMessageBox.warning(self, "ورودی نامعتبر", str(exc))
             return
         contact_sessions = []
-        if self.fetch_phones.isChecked():
+        if not url_mode and self.fetch_phones.isChecked():
             usable = [record.session for record in self.vault.records.values() if self.session_usable(record)]
             if active and self.session_usable(active):
                 usable = [active.session] + [item for item in usable if item.phone != active.phone]
@@ -820,7 +862,7 @@ class MainWindow(QMainWindow):
         self.bar.setFormat("%p%")
         self.bar.setRange(0, 0)
         self.search_status.setText("در حال باز کردن نتایج جست‌وجو…")
-        self.launch((city, query, self.limit.value()), contact_sessions)
+        self.launch(search, contact_sessions)
 
     def stop_worker(self):
         if self.worker:

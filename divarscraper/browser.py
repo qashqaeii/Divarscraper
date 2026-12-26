@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from threading import Event
 
-from .listings import MAX_LISTINGS, Listing, is_divar_url, search_url, unique_listings, canonical_listing_url
+from .listings import MAX_LISTINGS, Listing, is_divar_url, search_url, unique_listings, canonical_listing_url, validate_results_url
 from .chrome_runtime import chrome_path
 
 
@@ -265,10 +265,14 @@ def open_account_browser(path, session, stop, notify, on_session=None):
 
 
 
-def extract(path, city, query, limit, stop, notify, on_item, on_progress, session=None, on_session=None, contact_lookup=None):
+def extract(path, city, query, limit, stop, notify, on_item, on_progress, session=None, on_session=None, contact_lookup=None, *, results_url=None):
     if not 1 <= limit <= MAX_LISTINGS:
         raise ValueError("تعداد آگهی‌ها خارج از محدوده است.")
-    url = search_url(city, query)
+    if results_url is None:
+        url = search_url(city, query)
+    else:
+        url, city = validate_results_url(results_url)
+        contact_lookup = None
     with _extraction_browser(path, session, on_session) as ctx:
         search = ctx.pages[0] if ctx.pages else ctx.new_page()
         status = navigate(search, url, stop)
