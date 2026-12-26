@@ -339,6 +339,7 @@ class MainWindow(QMainWindow):
         for glyph, title, description, target in (
             ("shield", "مدیریت نشست دیوار", "ورود با شماره و کد تأیید", 6),
             ("results", "نتایج جست‌وجو", "بازکردن آگهی‌ها و دریافت فایل اکسل", 2),
+            ("wallet", "حساب و کیف پول وب‌اسکرپر", "ورود مستقیم، مشاهده موجودی و افزایش اعتبار", 5),
         ):
             frame = card()
             h = QHBoxLayout(frame)
