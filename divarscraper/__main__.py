@@ -54,7 +54,6 @@ class BrowserWorker(QThread):
             client.close()
         self.session_confirmed.emit(fresh)
         return fresh
-
     def run(self):
         session = None
         try:
@@ -76,7 +75,7 @@ class BrowserWorker(QThread):
                 city, query, limit = self.search[:3]
                 url_options = {"results_url": self.search[3]} if len(self.search) == 4 else {}
                 contact_lookup = None
-                if self.sessions and not url_options:
+                if self.sessions:
                     ring = SessionRotation(self.sessions, refresh=self._refresh_session,
                                            on_session=self.session_updated.emit,
                                            on_auth_error=self.session_error.emit)
@@ -105,7 +104,6 @@ class BrowserWorker(QThread):
             result = ("باز کردن مرورگر ممکن نشد؛ نشست ذخیره‌شده محفوظ است."
                       if self.search is None else "اجرای مرورگر با خطا مواجه شد. نتایج قبلی محفوظ است.")
         self.outcome.emit(result)
-
 
 def section(text):
     return label(text, "sectionTitle")

@@ -272,7 +272,7 @@ def extract(path, city, query, limit, stop, notify, on_item, on_progress, sessio
         url = search_url(city, query)
     else:
         url, city = validate_results_url(results_url)
-        contact_lookup = None
+        
     with _extraction_browser(path, session, on_session) as ctx:
         search = ctx.pages[0] if ctx.pages else ctx.new_page()
         status = navigate(search, url, stop)
