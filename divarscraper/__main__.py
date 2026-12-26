@@ -1,11 +1,12 @@
 """Native RTL desktop with a single worker and isolated browser profile."""
 from pathlib import Path
+from datetime import datetime
 import time
 import json
 import sys
 from threading import Event
 
-from PySide6.QtCore import Qt, QThread, Signal, QLockFile, QUrl, QSize, QTimer, QItemSelectionModel, Slot
+from PySide6.QtCore import QCalendar, QDate, Qt, QThread, Signal, QLockFile, QUrl, QSize, QTimer, QItemSelectionModel, Slot
 from PySide6.QtGui import QDesktopServices, QIcon, QBrush, QColor
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
@@ -483,6 +484,10 @@ class MainWindow(QMainWindow):
         self.export.clicked.connect(self.save_results)
         toolbar.addWidget(self.open)
         toolbar.addWidget(self.export)
+        self.export_json = button("خروجی JSON")
+        self.export_json.setEnabled(False)
+        self.export_json.clicked.connect(self.save_json_results)
+        toolbar.addWidget(self.export_json)
         box.addLayout(toolbar)
         self.result_view = QStackedWidget()
         empty = QWidget()
@@ -500,8 +505,8 @@ class MainWindow(QMainWindow):
         empty_box.addWidget(action, 0, Qt.AlignmentFlag.AlignHCenter)
         empty_box.addStretch()
         self.result_view.addWidget(empty)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["عنوان آگهی", "شهر", "شماره تماس", "شماره حساب استخراج‌کننده"])
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["عنوان آگهی", "شهر", "شماره تماس", "شماره حساب استخراج‌کننده", "تاریخ استخراج", "ساعت استخراج"])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
@@ -511,11 +516,13 @@ class MainWindow(QMainWindow):
         self.table.verticalHeader().setDefaultSectionSize(47)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for col in (1, 2, 3):
+        for col in (1, 2, 3, 4, 5):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
         self.table.setColumnWidth(1, 110)
         self.table.setColumnWidth(2, 155)
         self.table.setColumnWidth(3, 195)
+        self.table.setColumnWidth(4, 120)
+        self.table.setColumnWidth(5, 105)
         self.table.cellDoubleClicked.connect(self.open_listing)
         self.table.itemSelectionChanged.connect(lambda: self.open.setEnabled(bool(self.table.selectedItems()) and bool(self.rows)))
         self.result_view.addWidget(self.table)
@@ -851,6 +858,7 @@ class MainWindow(QMainWindow):
         self.rows.clear()
         self.table.setRowCount(0)
         self.export.setEnabled(False)
+        self.export_json.setEnabled(False)
         self.result_status.setText("۰ آگهی")
         self.dashboard_count.setText("۰")
         self.result_view.setCurrentIndex(0)
@@ -897,16 +905,21 @@ class MainWindow(QMainWindow):
         self.table.insertRow(row)
         phone = listing.phone or CONTACT_STATUS.get(listing.contact_status, "") or "—"
         city = {slug: name for name, slug in CITIES if slug}.get(listing.city, listing.city)
-        for column, value in enumerate((listing.title, city, phone, listing.via_session or "—")):
+        now = datetime.now().astimezone()
+        parts = QCalendar(QCalendar.System.Jalali).partsFromDate(QDate(now.year, now.month, now.day))
+        extracted_date = f"{parts.year:04d}/{parts.month:02d}/{parts.day:02d}"
+        extracted_time = now.strftime("%H:%M:%S")
+        for column, value in enumerate((listing.title, city, phone, listing.via_session or "—", extracted_date, extracted_time)):
             item = QTableWidgetItem(value)
             item.setToolTip(value)
-            if column in (1, 2, 3):
+            if column in (1, 2, 3, 4, 5):
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(row, column, item)
         self.result_view.setCurrentIndex(1)
         self.result_status.setText(f"{len(self.rows)} آگهی")
         self.dashboard_count.setText(str(len(self.rows)))
         self.export.setEnabled(True)
+        self.export_json.setEnabled(True)
 
     def open_selected_listing(self):
         selected = self.table.selectionModel().selectedRows()
@@ -928,6 +941,23 @@ class MainWindow(QMainWindow):
         try:
             export_xlsx(list(self.rows), path)
             QMessageBox.information(self, "خروجی", "فایل اکسل ذخیره شد.")
+        except OSError:
+            QMessageBox.warning(self, "خطای ذخیره", "دسترسی نوشتن فایل را بررسی کنید.")
+
+    def save_json_results(self):
+        path, _ = QFileDialog.getSaveFileName(self, "ذخیره فایل JSON", "divar-listings.json", "JSON (*.json)")
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        data = [dict(token=item.token, title=item.title, city=item.city,
+                     url=item.url, price=item.price, features=item.features,
+                     extracted_date=self.table.item(row, 4).text(),
+                     extracted_time=self.table.item(row, 5).text())
+                for row, item in enumerate(self.rows)]
+        try:
+            Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            QMessageBox.information(self, "خروجی", "فایل JSON ذخیره شد.")
         except OSError:
             QMessageBox.warning(self, "خطای ذخیره", "دسترسی نوشتن فایل را بررسی کنید.")
 
