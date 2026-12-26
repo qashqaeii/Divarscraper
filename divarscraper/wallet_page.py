@@ -269,7 +269,7 @@ class WalletPanel(QWidget):
             elif flow["stage"] == "report":
                 operation, data = "topup/report", {
                     "deposit_id": flow["deposit"]["id"], "source_last4": normalize(last4.text()),
-                    "reported_at": normalize(date.text()) + " " + normalize(time.text())}
+                    "transfer_date": normalize(date.text()), "transfer_time": normalize(time.text())}
             else:
                 return
             flow["busy"] = True
