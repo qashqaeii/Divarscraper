@@ -320,10 +320,10 @@ class MainWindow(QMainWindow):
         content = self.page("میز کار", "از جست‌وجو تا فایل اکسل، همه در یک فضای کاری.")
         hero = card("hero")
         row = QHBoxLayout(hero)
-        row.setContentsMargins(18, 18, 18, 18)
-        row.setSpacing(20)
+        row.setContentsMargins(16, 14, 16, 14)
+        row.setSpacing(14)
         copy = QVBoxLayout()
-        copy.setSpacing(10)
+        copy.setSpacing(6)
         identity = QHBoxLayout()
         identity.addWidget(icon_label("divar-source.png", 32))
         identity.addWidget(label("جست‌وجوی آگهی‌های دیوار", "eyebrow"))
@@ -338,19 +338,20 @@ class MainWindow(QMainWindow):
         copy.addStretch()
         row.addLayout(copy, 5)
         image = Cover("dashboard-cover.jpg", 12)
-        image.setMinimumSize(190, 218)
+        image.setMinimumSize(160, 160)
+        image.setMaximumHeight(180)
         row.addWidget(image, 5)
         content.addWidget(hero)
         metrics = QHBoxLayout()
-        metrics.setSpacing(12)
+        metrics.setSpacing(9)
         for glyph, caption, field, initial in (
             ("results", "آگهی‌های این اجرا", "dashboard_count", "۰"),
             ("shield", "حساب دیوار", "dashboard_profile", "متصل نیست"),
             ("download", "خروجی", "dashboard_export", "Excel"),
         ):
             frame = card()
-            box = card_layout(frame, 15, 7)
-            box.addWidget(icon_label(f"{glyph}-active.png", 26))
+            box = card_layout(frame, 12, 5)
+            box.addWidget(icon_label(f"{glyph}-active.png", 21))
             box.addWidget(note(caption))
             value = label(initial, "value", True)
             if field == "dashboard_profile":
@@ -366,7 +367,7 @@ class MainWindow(QMainWindow):
         content.addWidget(section("میانبرهای میز کار"))
         shortcuts = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.shortcut_layout = shortcuts
-        shortcuts.setSpacing(12)
+        shortcuts.setSpacing(9)
         for glyph, title, description, target in (
             ("shield", "مدیریت نشست دیوار", "ورود با شماره و کد تأیید", 6),
             ("results", "نتایج جست‌وجو", "بازکردن آگهی‌ها و دریافت فایل اکسل", 2),
@@ -374,8 +375,8 @@ class MainWindow(QMainWindow):
         ):
             frame = card()
             h = QHBoxLayout(frame)
-            h.setContentsMargins(15, 14, 15, 14)
-            h.addWidget(icon_label(f"{glyph}-active.png", 34))
+            h.setContentsMargins(11, 10, 11, 10)
+            h.addWidget(icon_label(f"{glyph}-active.png", 24))
             copy = QVBoxLayout()
             copy.setSpacing(2)
             copy.addWidget(section(title))
@@ -392,9 +393,12 @@ class MainWindow(QMainWindow):
         content = self.page("استخراج از دیوار", "شهر و عبارت جست‌وجو را انتخاب و روند بررسی آگهی‌ها را دنبال کنید.")
         frame = card()
         formbox = card_layout(frame, 14, 9)
-        formbox.addWidget(section("تنظیمات جست‌وجو"))
+        form_header = QHBoxLayout()
+        form_header.addWidget(section("تنظیمات جست‌وجو"))
+        form_header.addStretch(1)
         self.session_indicator = note("")
-        formbox.addWidget(self.session_indicator)
+        form_header.addWidget(self.session_indicator)
+        formbox.addLayout(form_header)
         self.search_mode = QComboBox()
         self.search_mode.addItem("جست‌وجو با عبارت", "query")
         self.search_mode.addItem("جست‌وجو با لینک", "url")
@@ -573,6 +577,8 @@ class MainWindow(QMainWindow):
         self.table.setColumnWidth(3, 195)
         self.table.setColumnWidth(4, 120)
         self.table.setColumnWidth(5, 105)
+        self.table.horizontalHeader().setMinimumSectionSize(65)
+        self.table.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
         self.table.cellDoubleClicked.connect(self.open_listing)
         self.table.itemSelectionChanged.connect(lambda: self.open.setEnabled(bool(self.table.selectedItems()) and bool(self.rows)))
         self.result_view.addWidget(self.table)
@@ -608,6 +614,7 @@ class MainWindow(QMainWindow):
         self.sessions_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.sessions_table.setMinimumHeight(155)
         self.sessions_table.setMaximumHeight(240)
+        self.sessions_table.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
         self.sessions_table.itemSelectionChanged.connect(self.session_actions)
         box.addWidget(self.sessions_table)
         self.session_empty = note("هنوز حسابی ثبت نشده است؛ «افزودن حساب» را انتخاب کنید.")
@@ -624,7 +631,8 @@ class MainWindow(QMainWindow):
         self.forget = button("حذف نشست", "danger")
         self.forget.clicked.connect(self.forget_profile)
         for widget in (self.open_divar, self.use_session, self.check_session, self.relogin, self.forget):
-            actions.addWidget(widget, 1)
+            actions.addWidget(widget)
+        actions.addStretch(1)
         box.addLayout(actions)
         self.login_status = note("کد پیامک ذخیره نمی‌شود. اطلاعات نشست به‌صورت رمزنگاری‌شده در حساب ویندوز شما نگهداری می‌شود.")
         box.addWidget(self.login_status)
