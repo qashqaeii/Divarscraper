@@ -24,6 +24,7 @@ from .session_vault import SessionVault, VaultError
 from .login_dialog import LoginDialog, CheckDialog, AuthThrottle
 from .divar_auth import AuthError, DivarAuthClient
 from . import __version__
+from .wallet_page import WalletPanel
 
 PAGES = ["میز کار", "استخراج از دیوار", "نتایج", "تاریخچه", "بازاریابی", "کیف پول", "تنظیمات"]
 CITIES = [("تهران", "tehran"), ("شیراز", "shiraz"), ("مشهد", "mashhad"),
@@ -191,7 +192,9 @@ class MainWindow(QMainWindow):
         self.build_results()
         self.placeholder("تاریخچه", "تاریخچه دائمی هنوز فعال نیست. پیش از خروج، نتایج این اجرا را به Excel صادر کنید.", "history", "مشاهده نتایج", 2)
         self.placeholder("بازاریابی", "این بخش هنوز متصل نیست. شماره‌های همین اجرا در نتایج و فایل Excel هستند.", "marketing")
-        self.placeholder("کیف پول", "اتصال به وب‌اسکرپر و کسر هزینه هنوز فعال نشده است.", "wallet")
+        wallet_content = self.page("کیف پول", "موجودی و تراکنش‌های حساب وب‌اسکرپر.", scroll=False)
+        self.wallet_panel = WalletPanel(path.parent / "webscraper-wallet.vault")
+        wallet_content.addWidget(self.wallet_panel, 1)
         self.build_settings()
         self.menu.currentRowChanged.connect(self.navigate)
         self.menu.setCurrentRow(0)
@@ -237,6 +240,8 @@ class MainWindow(QMainWindow):
             return
         self.pages.setCurrentIndex(index)
         self.location_label.setText(PAGES[index])
+        if index == 5:
+            self.wallet_panel.refresh()
         for i, glyph in enumerate(NAV_ICONS):
             mode = "active" if i == index else "light"
             self.menu.item(i).setIcon(QIcon(str(asset(f"{glyph}-{mode}.png"))))
