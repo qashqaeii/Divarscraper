@@ -115,22 +115,35 @@ def collect_links(page, limit, stop, notify):
 def extract_phone_from_page(page):
     """کلیک روی دکمه اطلاعات تماس و خواندن شماره از لینک tel:"""
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    print("[contact-debug] Starting contact button check", flush=True)
     try:
         btn = page.locator('button.post-actions__get-contact, button:has-text("اطلاعات تماس")').first
-        if btn.count() == 0:
+        count = btn.count()
+        print(f"[contact-debug] Contact button count: {count}", flush=True)
+        if count == 0:
+            print("[contact-debug] Skipped click: button not found", flush=True)
             return None
+        print(f"[contact-debug] Button visible={btn.is_visible()}, enabled={btn.is_enabled()}", flush=True)
+        print("[contact-debug] Attempting contact button click", flush=True)
         btn.click(timeout=5000)
+        print("[contact-debug] Contact button click returned successfully", flush=True)
         page.wait_for_timeout(1500)
         tel_link = page.locator('a[href^="tel:"]').first
-        if tel_link.count() == 0:
+        tel_count = tel_link.count()
+        print(f"[contact-debug] tel: link count: {tel_count}", flush=True)
+        if tel_count == 0:
+            print("[contact-debug] No tel: link found after click", flush=True)
             return None
         href = tel_link.get_attribute("href")
+        print(f"[contact-debug] tel: href present={bool(href)}, valid_prefix={bool(href and href.startswith('tel:'))}", flush=True)
         if href and href.startswith("tel:"):
             return href.replace("tel:", "").strip()
         return None
-    except PlaywrightTimeout:
+    except PlaywrightTimeout as exc:
+        print(f"[contact-debug] Playwright timeout: {str(exc).splitlines()[0]}", flush=True)
         return None
-    except Exception:
+    except Exception as exc:
+        print(f"[contact-debug] {type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else '(no message)'}", flush=True)
         return None
 
 
@@ -309,8 +322,10 @@ def extract(path, city, query, limit, stop, notify, on_item, on_progress, sessio
             status = navigate(detail, listing_url, stop)
             if status not in (404, 410):
                 listing = parse_visible_listing(detail, listing_url, city)
+                print(f"[contact-debug] Listing {index}/{len(urls)} parsed={listing is not None}", flush=True)
                 if listing:
                     phone = extract_phone_from_page(detail)
+                    print(f"[contact-debug] Contact result: phone_found={bool(phone)}", flush=True)
                     if phone:
                         listing = listing.with_contact(phone, "ok", "")
                     on_item(listing)
