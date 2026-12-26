@@ -183,10 +183,13 @@ class MainWindow(QMainWindow):
             if level == 3 and parent == self.city.currentData():
                 self.region.addItem(title, ident)
         self.region.setEnabled(self.region.count() > 1 and self.worker is None)
-        self.slug.setText(dict(CITIES).get(self.city.currentText(), ""))
-        self.slug.setVisible(True)
-        self.slug_label.setVisible(True)
-        self.slug.setEnabled(self.worker is None)
+        known_slug = dict(CITIES).get(self.city.currentText(), "")
+        self.slug.setText(known_slug)
+        # Only ask for a manual Divar city slug when the selected city is unknown.
+        needs_manual_slug = not bool(known_slug)
+        self.slug.setVisible(needs_manual_slug)
+        self.slug_label.setVisible(needs_manual_slug)
+        self.slug.setEnabled(needs_manual_slug and self.worker is None)
         return
 
 
