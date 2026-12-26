@@ -1,8 +1,9 @@
-"""Public listing metadata, URL validation and spreadsheet export.
+"""Listing metadata, URL validation and spreadsheet export.
 
-Do not record contact details, account identifiers, precise addresses or raw HTML.
+Visible page text stays redacted. A contact phone is stored only when the
+contact step explicitly supplies one.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
@@ -69,6 +70,15 @@ def search_url(city: str, query: str) -> str:
 # Explicit public, non-contact labels only. Unknown rows are ignored.
 PRICE_LABELS = ("قیمت کل", "قیمت", "قیمت هر متر", "ودیعه", "اجارهٔ ماهانه", "اجاره ماهانه", "اجاره")
 FEATURE_LABELS = ("متراژ", "ساخت", "سال ساخت", "اتاق", "تعداد اتاق", "طبقه", "آسانسور", "پارکینگ", "انباری", "کارکرد", "مدل", "وضعیت کالا")
+CONTACT_STATUS = {
+    "ok": "دریافت شد",
+    "chat_only": "فقط چت",
+    "unavailable": "شماره ندارد",
+    "captcha": "کپچا",
+    "provider_blocked": "محدودیت دیوار",
+    "auth_expired": "نشست منقضی",
+    "exhausted": "سشن سالم نماند",
+}
 
 
 @dataclass(frozen=True)
@@ -79,6 +89,12 @@ class Listing:
     city: str
     price: str = ""
     features: str = ""
+    phone: str = ""
+    contact_status: str = ""
+    via_session: str = ""
+
+    def with_contact(self, phone="", status="", via=""):
+        return replace(self, phone=phone or "", contact_status=status or "", via_session=via or "")
 
     @classmethod
     def from_visible(cls, url: str, title: str, city: str, fields: list[tuple[str, str]]):
@@ -104,18 +120,20 @@ def export_xlsx(listings: list[Listing], path: str | Path):
     ws = wb.active
     ws.title = "آگهی‌ها"
     ws.sheet_view.rightToLeft = True
-    ws.append(["شناسه", "عنوان", "شهر جست‌وجو", "قیمت", "ویژگی‌ها", "لینک آگهی"])
+    ws.append(["شناسه", "عنوان", "شهر جست‌وجو", "قیمت", "ویژگی‌ها", "لینک آگهی", "شماره تماس", "وضعیت تماس", "نشست"])
     for cell in ws[1]:
         cell.fill = PatternFill("solid", fgColor="172337")
         cell.font = Font(color="FFFFFF", bold=True)
     for item in listings:
-        ws.append([excel_text(v) for v in (item.token, item.title, item.city, item.price, item.features)] + ["مشاهده آگهی"])
+        ws.append([excel_text(v) for v in (item.token, item.title, item.city, item.price, item.features)]
+                   + ["مشاهده آگهی", excel_text(item.phone), excel_text(CONTACT_STATUS.get(item.contact_status, "")), excel_text(item.via_session)])
         cell = ws.cell(ws.max_row, 6)
         canonical = canonical_listing_url(item.url)
         if canonical:
             cell.hyperlink = canonical
             cell.style = "Hyperlink"
-    for column, width in zip("ABCDEF", (18, 48, 20, 42, 55, 22)):
+        ws.cell(ws.max_row, 7).number_format = "@"
+    for column, width in zip("ABCDEFGHI", (18, 48, 20, 42, 55, 22, 16, 18, 16)):
         ws.column_dimensions[column].width = width
     for row in ws.iter_rows(min_row=2):
         for cell in row:

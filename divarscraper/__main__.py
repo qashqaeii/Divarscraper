@@ -15,7 +15,9 @@ from PySide6.QtWidgets import (
 )
 from .browser import (ProviderRestriction, StopRequested, UnrecognizedPage,
                       extract, profile_dir, open_account_browser)
-from .listings import MAX_LISTINGS, Listing, export_xlsx, search_url, canonical_listing_url
+from .contacts import SessionRotation, fetch_listing_contact
+from .listings import (MAX_LISTINGS, CONTACT_STATUS, Listing, export_xlsx, search_url,
+                       canonical_listing_url)
 from .theme import asset, button, card, Cover, icon_label, install_theme, label, note, application_icon, prepare_process_identity
 from .session_vault import SessionVault, VaultError
 from .login_dialog import LoginDialog, CheckDialog, AuthThrottle
@@ -38,25 +40,31 @@ class BrowserWorker(QThread):
     session_confirmed = Signal(object)
     session_error = Signal(object)
 
-    def __init__(self, path: Path, search, session_record=None, parent=None):
+    def __init__(self, path: Path, search, session_record=None, parent=None, sessions=None):
         super().__init__(parent)
         self.path, self.search, self.session_record = path, search, session_record
+        self.sessions = list(sessions or [])
         self.stop_event = Event()
 
+    def _refresh_session(self, session):
+        client = DivarAuthClient()
+        try:
+            fresh = client.ensure_fresh_session(session)
+        finally:
+            client.close()
+        self.session_confirmed.emit(fresh)
+        return fresh
+
     def run(self):
+        session = None
         try:
             record = self.session_record
             session = record.session if record else None
             if session is not None and not session.has_usable_access():
                 if self.stop_event.is_set():
                     raise StopRequested()
-                client = DivarAuthClient()
-                try:
-                    self.notice.emit("در حال تمدید نشست انتخاب‌شده…")
-                    session = client.ensure_fresh_session(session)
-                    self.session_confirmed.emit(session)
-                finally:
-                    client.close()
+                self.notice.emit("در حال تمدید نشست انتخاب‌شده…")
+                session = self._refresh_session(session)
             if self.stop_event.is_set():
                 raise StopRequested()
             if self.search is None:
@@ -66,14 +74,26 @@ class BrowserWorker(QThread):
                                               self.notice.emit, self.session_updated.emit)
             else:
                 city, query, limit = self.search
+                contact_lookup = None
+                if self.sessions:
+                    ring = SessionRotation(self.sessions, refresh=self._refresh_session,
+                                           on_session=self.session_updated.emit,
+                                           on_auth_error=self.session_error.emit)
+                    def contact_lookup(token, ring=ring):
+                        found, used = fetch_listing_contact(
+                            ring, token, stop=self.stop_event, notify=self.notice.emit)
+                        return found.phone, found.status, used.phone if used else ""
                 result = extract(self.path, city, query, limit, self.stop_event,
                                  self.notice.emit, self.item.emit, self.progress.emit,
                                  session=session,
-                                 on_session=self.session_updated.emit if record else None)
+                                 on_session=self.session_updated.emit if record else None,
+                                 contact_lookup=contact_lookup)
         except StopRequested:
             result = ("مرورگر بسته شد؛ نشست محلی محفوظ است." if self.search is None
                       else "عملیات متوقف شد؛ نتایج دریافت‌شده حفظ شده‌اند.")
         except AuthError as exc:
+            if session is not None and not getattr(exc, "phone", None):
+                exc.phone = session.phone
             self.session_error.emit(exc)
             result = str(exc)
         except (ProviderRestriction, UnrecognizedPage, ValueError) as exc:
@@ -170,7 +190,7 @@ class MainWindow(QMainWindow):
         self.build_search()
         self.build_results()
         self.placeholder("تاریخچه", "تاریخچه دائمی هنوز فعال نیست. پیش از خروج، نتایج این اجرا را به Excel صادر کنید.", "history", "مشاهده نتایج", 2)
-        self.placeholder("بازاریابی", "این بخش هنوز متصل نیست. نتایج آگهی‌ها شامل اطلاعات تماس نیستند.", "marketing")
+        self.placeholder("بازاریابی", "این بخش هنوز متصل نیست. شماره‌های همین اجرا در نتایج و فایل Excel هستند.", "marketing")
         self.placeholder("کیف پول", "اتصال به وب‌اسکرپر و کسر هزینه هنوز فعال نشده است.", "wallet")
         self.build_settings()
         self.menu.currentRowChanged.connect(self.navigate)
@@ -378,7 +398,10 @@ class MainWindow(QMainWindow):
         formbox.addLayout(grid)
         self.permission = QCheckBox("مجوز لازم را دارم و محدودیت‌های دیوار را رعایت می‌کنم.")
         formbox.addWidget(self.permission)
-        formbox.addWidget(note("شماره تماس و اطلاعات خصوصی جمع‌آوری نمی‌شوند."))
+        self.fetch_phones = QCheckBox("استخراج شماره تماس با گردش نشست‌ها")
+        self.fetch_phones.setChecked(True)
+        formbox.addWidget(self.fetch_phones)
+        formbox.addWidget(note("جزئیات عمومی از صفحه آگهی خوانده می‌شود. شماره فقط با نشست خودتان گرفته می‌شود. اگر چند نشست سالم باشد، هر آگهی با نشست بعدی درخواست می‌شود و نشستی که کپچا یا محدودیت بخورد تا پایان همین اجرا کنار گذاشته می‌شود."))
         actions = QHBoxLayout()
         self.start = button("شروع بررسی آگهی‌ها")
         self.start.clicked.connect(self.start_search)
@@ -444,8 +467,8 @@ class MainWindow(QMainWindow):
         empty_box.addWidget(action, 0, Qt.AlignmentFlag.AlignHCenter)
         empty_box.addStretch()
         self.result_view.addWidget(empty)
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["عنوان آگهی", "شهر", "قیمت", "ویژگی‌ها", "آگهی"])
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["عنوان آگهی", "شهر", "قیمت", "ویژگی‌ها", "شماره تماس", "آگهی"])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
@@ -455,10 +478,11 @@ class MainWindow(QMainWindow):
         self.table.verticalHeader().setDefaultSectionSize(47)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for col in (1, 4):
+        for col in (1, 4, 5):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
         self.table.setColumnWidth(1, 85)
-        self.table.setColumnWidth(4, 78)
+        self.table.setColumnWidth(4, 120)
+        self.table.setColumnWidth(5, 78)
         self.table.cellDoubleClicked.connect(self.open_listing)
         self.table.itemSelectionChanged.connect(lambda: self.open.setEnabled(bool(self.table.selectedItems()) and bool(self.rows)))
         self.result_view.addWidget(self.table)
@@ -593,6 +617,12 @@ class MainWindow(QMainWindow):
         self.sessions_table.blockSignals(False)
         self.session_empty.setVisible(not self.vault.records)
         self.login.setEnabled(not self.worker and not self.vault.error)
+        usable = any(self.session_usable(record) for record in self.vault.records.values())
+        if not usable:
+            self.fetch_phones.setChecked(False)
+        elif not self.fetch_phones.isEnabled():
+            self.fetch_phones.setChecked(True)
+        self.fetch_phones.setEnabled(usable and not self.worker)
         self.session_actions()
 
     def activate_session(self):
@@ -667,7 +697,7 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def set_busy(self, busy):
-        for widget in (self.start, self.login, self.province, self.city, self.region, self.query, self.limit, self.permission):
+        for widget in (self.start, self.login, self.province, self.city, self.region, self.query, self.limit, self.permission, self.fetch_phones):
             widget.setEnabled(not busy)
         self.slug.setEnabled(not busy and not self.slug.isHidden())
         self.region.setEnabled(not busy and self.region.count() > 1)
@@ -677,11 +707,11 @@ class MainWindow(QMainWindow):
             widget.setEnabled(False)
         self.session_actions()
 
-    def launch(self, search):
+    def launch(self, search, sessions=None):
         if self.worker is not None:
             return
         record = self.vault.active
-        self.worker = BrowserWorker(self.path.parent / "guest-profile", search, record, self)
+        self.worker = BrowserWorker(self.path.parent / "guest-profile", search, record, self, sessions=sessions)
         self.set_busy(True)
         self.worker.notice.connect(self.search_status.setText)
         self.worker.outcome.connect(self.search_status.setText)
@@ -698,28 +728,47 @@ class MainWindow(QMainWindow):
         self.worker.session_confirmed.connect(self.persist_worker_session_confirmation)
         self.worker.session_error.connect(self.handle_worker_session_error)
 
+    def _record_for_session(self, session):
+        if session is None:
+            return None
+        try:
+            return self.vault.find_phone(session.phone)
+        except AuthError:
+            return None
+
     @Slot(object)
     def persist_worker_session_update(self, session):
-        if self.worker and self.worker.session_record:
+        record = self._record_for_session(session)
+        if record:
             try:
-                self.vault.update_cookies(self.worker.session_record.id, session)
+                self.vault.update_cookies(record.id, session)
             except VaultError as exc:
                 self.login_status.setText(str(exc))
 
     @Slot(object)
     def persist_worker_session_confirmation(self, session):
-        if self.worker and self.worker.session_record:
+        record = self._record_for_session(session)
+        if record:
             try:
-                self.vault.confirm_session(self.worker.session_record.id, session)
+                self.vault.confirm_session(record.id, session)
             except VaultError as exc:
                 self.login_status.setText(str(exc))
 
     @Slot(object)
     def handle_worker_session_error(self, error):
         self.auth_throttle.hold(error.retry_after)
-        if error.expired and self.worker and self.worker.session_record:
+        phone = getattr(error, "phone", None)
+        record = None
+        if phone:
             try:
-                self.vault.expire(self.worker.session_record.id)
+                record = self.vault.find_phone(phone)
+            except AuthError:
+                record = None
+        elif self.worker and self.worker.session_record:
+            record = self.worker.session_record
+        if error.expired and record:
+            try:
+                self.vault.expire(record.id)
             except VaultError as exc:
                 self.login_status.setText(str(exc))
 
@@ -749,6 +798,15 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "ورودی نامعتبر", str(exc))
             return
+        contact_sessions = []
+        if self.fetch_phones.isChecked():
+            usable = [record.session for record in self.vault.records.values() if self.session_usable(record)]
+            if active and self.session_usable(active):
+                usable = [active.session] + [item for item in usable if item.phone != active.phone]
+            if not usable:
+                QMessageBox.warning(self, "نشست دیوار", "برای استخراج شماره، حداقل یک نشست سالم لازم است.")
+                return
+            contact_sessions = usable
         if self.rows and QMessageBox.question(self, "جست‌وجوی جدید", "نتایج فعلی در جدول جایگزین می‌شوند. ادامه می‌دهید؟") != QMessageBox.StandardButton.Yes:
             return
         self.rows.clear()
@@ -762,7 +820,7 @@ class MainWindow(QMainWindow):
         self.bar.setFormat("%p%")
         self.bar.setRange(0, 0)
         self.search_status.setText("در حال باز کردن نتایج جست‌وجو…")
-        self.launch((city, query, self.limit.value()))
+        self.launch((city, query, self.limit.value()), contact_sessions)
 
     def stop_worker(self):
         if self.worker:
@@ -798,10 +856,12 @@ class MainWindow(QMainWindow):
         self.rows.append(listing)
         row = self.table.rowCount()
         self.table.insertRow(row)
-        for column, value in enumerate((listing.title, listing.city, listing.price or "—", listing.features or "—", "مشاهده")):
+        phone = listing.phone or CONTACT_STATUS.get(listing.contact_status, "") or "—"
+        phone_tip = phone if not listing.via_session else f"{phone}\nنشست: {listing.via_session}"
+        for column, value in enumerate((listing.title, listing.city, listing.price or "—", listing.features or "—", phone, "مشاهده")):
             item = QTableWidgetItem(value)
-            item.setToolTip(value)
-            if column == 4:
+            item.setToolTip(phone_tip if column == 4 else value)
+            if column == 5:
                 item.setForeground(QBrush(QColor("#982a37")))
             self.table.setItem(row, column, item)
         self.result_view.setCurrentIndex(1)

@@ -265,7 +265,7 @@ def open_account_browser(path, session, stop, notify, on_session=None):
 
 
 
-def extract(path, city, query, limit, stop, notify, on_item, on_progress, session=None, on_session=None):
+def extract(path, city, query, limit, stop, notify, on_item, on_progress, session=None, on_session=None, contact_lookup=None):
     if not 1 <= limit <= MAX_LISTINGS:
         raise ValueError("تعداد آگهی‌ها خارج از محدوده است.")
     url = search_url(city, query)
@@ -283,6 +283,9 @@ def extract(path, city, query, limit, stop, notify, on_item, on_progress, sessio
             status = navigate(detail, listing_url, stop)
             if status not in (404, 410):
                 listing = parse_visible_listing(detail, listing_url, city)
+                if listing and contact_lookup is not None:
+                    phone, status_name, via = contact_lookup(listing.token)
+                    listing = listing.with_contact(phone, status_name, via)
                 if listing:
                     on_item(listing)
                     saved += 1
