@@ -467,8 +467,8 @@ class MainWindow(QMainWindow):
         empty_box.addWidget(action, 0, Qt.AlignmentFlag.AlignHCenter)
         empty_box.addStretch()
         self.result_view.addWidget(empty)
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["عنوان آگهی", "شهر", "قیمت", "ویژگی‌ها", "شماره تماس", "آگهی"])
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["عنوان آگهی", "شهر", "شماره تماس", "شماره حساب استخراج‌کننده"])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
@@ -478,11 +478,11 @@ class MainWindow(QMainWindow):
         self.table.verticalHeader().setDefaultSectionSize(47)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for col in (1, 4, 5):
+        for col in (1, 2, 3):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(1, 85)
-        self.table.setColumnWidth(4, 120)
-        self.table.setColumnWidth(5, 78)
+        self.table.setColumnWidth(1, 110)
+        self.table.setColumnWidth(2, 155)
+        self.table.setColumnWidth(3, 195)
         self.table.cellDoubleClicked.connect(self.open_listing)
         self.table.itemSelectionChanged.connect(lambda: self.open.setEnabled(bool(self.table.selectedItems()) and bool(self.rows)))
         self.result_view.addWidget(self.table)
@@ -857,12 +857,12 @@ class MainWindow(QMainWindow):
         row = self.table.rowCount()
         self.table.insertRow(row)
         phone = listing.phone or CONTACT_STATUS.get(listing.contact_status, "") or "—"
-        phone_tip = phone if not listing.via_session else f"{phone}\nنشست: {listing.via_session}"
-        for column, value in enumerate((listing.title, listing.city, listing.price or "—", listing.features or "—", phone, "مشاهده")):
+        city = {slug: name for name, slug in CITIES if slug}.get(listing.city, listing.city)
+        for column, value in enumerate((listing.title, city, phone, listing.via_session or "—")):
             item = QTableWidgetItem(value)
-            item.setToolTip(phone_tip if column == 4 else value)
-            if column == 5:
-                item.setForeground(QBrush(QColor("#982a37")))
+            item.setToolTip(value)
+            if column in (1, 2, 3):
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(row, column, item)
         self.result_view.setCurrentIndex(1)
         self.result_status.setText(f"{len(self.rows)} آگهی")
