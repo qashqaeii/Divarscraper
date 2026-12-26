@@ -140,7 +140,7 @@ def extract_phone_from_page(page):
             return href.replace("tel:", "").strip()
         return None
     except PlaywrightTimeout as exc:
-        print(f"[contact-debug] Playwright timeout: {str(exc).splitlines()[0]}", flush=True)
+        print(f"[contact-debug] Playwright timeout:\n{exc}", flush=True)
         return None
     except Exception as exc:
         print(f"[contact-debug] {type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else '(no message)'}", flush=True)
