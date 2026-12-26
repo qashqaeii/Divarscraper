@@ -464,9 +464,8 @@ class MainWindow(QMainWindow):
         self.slug.setEnabled(manual_slug and self.worker is None)
         self.url_label.setVisible(url_mode)
         self.results_url.setVisible(url_mode)
-        self.url_note.setVisible(url_mode)
-        self.fetch_phones.setVisible(not url_mode)
-        self.contact_note.setVisible(not url_mode)
+        self.fetch_phones.setVisible(True)
+        self.contact_note.setVisible(True)
 
     def build_results(self):
         content = self.page("نتایج آگهی‌ها", "جزئیات عمومی، لینک آگهی و خروجی قابل استفاده در اکسل.", scroll=False)
@@ -839,7 +838,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "ورودی نامعتبر", str(exc))
             return
         contact_sessions = []
-        if not url_mode and self.fetch_phones.isChecked():
+        if self.fetch_phones.isChecked():
             usable = [record.session for record in self.vault.records.values() if self.session_usable(record)]
             if active and self.session_usable(active):
                 usable = [active.session] + [item for item in usable if item.phone != active.phone]
