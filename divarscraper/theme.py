@@ -24,22 +24,22 @@ QListWidget#navigation::item:hover { background: #3a3038; }
 QListWidget#navigation::item:selected { background: #fff0ed; color: #982a37; border: 1px solid #fff0ed; font-weight: 700; }
 QFrame#sidebarLine { background: #493b44; max-height: 1px; }
 QFrame#topbar { background: #ffffff; border-bottom: 1px solid #e8e3df; }
-QLabel#heading { font-size: 25px; font-weight: 700; color: #292429; }
-QLabel#heroTitle { font-size: 28px; font-weight: 700; color: #292429; }
-QLabel#sectionTitle { font-size: 17px; font-weight: 700; }
+QLabel#heading { font-size: 21px; font-weight: 700; color: #292429; }
+QLabel#heroTitle { font-size: 24px; font-weight: 700; color: #292429; }
+QLabel#sectionTitle { font-size: 15px; font-weight: 700; }
 QLabel#muted { color: #71696d; font-size: 13px; }
 QLabel#eyebrow { color: #982a37; font-weight: 700; font-size: 12px; }
 QLabel#statusPill { background: #f6eee9; color: #82424a; border-radius: 14px; padding: 6px 12px; font-size: 11px; }
-QLabel#value { color: #2e2529; font-size: 23px; font-weight: 700; }
+QLabel#value { color: #2e2529; font-size: 21px; font-weight: 700; }
 QLabel#stepNumber { background: #f8ecea; color: #982a37; border-radius: 16px; font-weight: 700; font-size: 14px; }
-QFrame#card { background: #ffffff; border: 1px solid #e8e3df; border-radius: 15px; }
-QFrame#hero { background: #fffaf5; border: 1px solid #eadfd7; border-radius: 18px; }
+QFrame#card { background: #ffffff; border: 1px solid #e8e3df; border-radius: 12px; }
+QFrame#hero { background: #fffaf5; border: 1px solid #eadfd7; border-radius: 13px; }
 QFrame#surface { background: #f7f4f2; border: 1px solid #eee8e4; border-radius: 11px; }
 QFrame#rule { background: #eee8e3; max-height: 1px; }
 QLabel#fieldLabel { color: #4a4044; font-weight: 700; font-size: 12px; }
 QLineEdit, QComboBox, QSpinBox {
     background: #ffffff; color: #292429; border: 1px solid #dcd5d3;
-    border-radius: 9px; padding: 7px 12px; min-height: 25px; selection-background-color: #fae3e3;
+    border-radius: 8px; padding: 5px 10px; min-height: 23px; selection-background-color: #fae3e3;
     selection-color: #6f1e2b;
 }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border: 1px solid #982a37; }
@@ -51,7 +51,7 @@ QSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom r
 QSpinBox::up-arrow { image: url("__UP__"); width: 14px; height: 14px; }
 QSpinBox::down-arrow { image: url("__DOWN__"); width: 14px; height: 14px; }
 QComboBox QAbstractItemView { background: white; border: 1px solid #e8e3df; padding: 4px; selection-background-color: #fbecea; selection-color: #982a37; outline: 0; }
-QPushButton { background: #982a37; color: white; border: 1px solid #982a37; border-radius: 9px; padding: 8px 15px; min-height: 25px; font-weight: 700; }
+QPushButton { background: #982a37; color: white; border: 1px solid #982a37; border-radius: 8px; padding: 6px 12px; min-height: 23px; font-weight: 700; }
 QPushButton:hover { background: #81212e; border-color: #81212e; }
 QPushButton:pressed { background: #69202a; }
 QPushButton:focus { border: 2px solid #ce8b90; }
@@ -67,8 +67,8 @@ QCheckBox::indicator:disabled { background: #eee9e8; }
 QProgressBar { border: 0; background: #eee8e4; color: #5b4449; border-radius: 6px; height: 11px; text-align: center; }
 QProgressBar::chunk { border-radius: 6px; background: #a63b45; }
 QTableWidget { background: #ffffff; alternate-background-color: #faf8f6; border: 0; outline: 0; gridline-color: #ede8e4; selection-background-color: #fae9e7; selection-color: #6d2831; }
-QTableWidget::item { padding: 7px; border-bottom: 1px solid #f1ece9; }
-QHeaderView::section { color: #5b5055; background: #f5f2ee; border: 0; border-bottom: 1px solid #e7e0da; padding: 11px 8px; font-size: 12px; font-weight: 700; }
+QTableWidget::item { padding: 5px; border-bottom: 1px solid #f1ece9; }
+QHeaderView::section { color: #5b5055; background: #f5f2ee; border: 0; border-bottom: 1px solid #e7e0da; padding: 7px 8px; font-size: 12px; font-weight: 700; }
 QTableCornerButton::section { background: #f5f2ee; border: 0; }
 QScrollArea { border: 0; background: transparent; }
 QScrollBar:vertical { width: 8px; margin: 3px 1px; background: transparent; }
