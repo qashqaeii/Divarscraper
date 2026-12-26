@@ -181,6 +181,17 @@ class MainWindow(QMainWindow):
         self.location_label = label(PAGES[0], "sectionTitle")
         top.addWidget(self.location_label)
         top.addStretch()
+        self.webscraper_indicator = label("●", "fieldLabel")
+        self.webscraper_indicator.setStyleSheet("color: #9CA3AF; font-size: 15px;")
+        top.addWidget(self.webscraper_indicator)
+        self.webscraper_account = note("وب‌اسکرپر • متصل نیست")
+        top.addWidget(self.webscraper_account)
+        self.webscraper_balance = label("— تومان", "fieldLabel")
+        top.addWidget(self.webscraper_balance)
+        self.webscraper_login = button("ورود به حساب", "secondary")
+        self.webscraper_login.clicked.connect(self.open_webscraper_account)
+        top.addWidget(self.webscraper_login)
+        top.addSpacing(12)
         top.addWidget(icon_label("divar-source.png", 30))
         top.addWidget(note("منبع آگهی‌ها: دیوار"))
         work_layout.addWidget(header)
@@ -195,6 +206,10 @@ class MainWindow(QMainWindow):
         wallet_content = self.page("کیف پول", "موجودی و تراکنش‌های حساب وب‌اسکرپر.", scroll=False)
         self.wallet_panel = WalletPanel(path.parent / "webscraper-wallet.vault")
         wallet_content.addWidget(self.wallet_panel, 1)
+        self.wallet_panel.account_changed.connect(self.update_webscraper_header)
+        self.update_webscraper_header(False, "", "—")
+        if self.wallet_panel.client.token:
+            QTimer.singleShot(0, self.wallet_panel.refresh)
         self.build_settings()
         self.menu.currentRowChanged.connect(self.navigate)
         self.menu.setCurrentRow(0)
@@ -234,6 +249,22 @@ class MainWindow(QMainWindow):
         self.slug.setEnabled(needs_manual_slug and self.worker is None)
         return
 
+
+    def update_webscraper_header(self, connected, account, balance):
+        self.webscraper_indicator.setStyleSheet(
+            "color: #24836A; font-size: 15px;" if connected
+            else "color: #9CA3AF; font-size: 15px;")
+        self.webscraper_account.setText(
+            account.removeprefix("متصل به حساب: ").split(" • ")[0]
+            if connected else "وب‌اسکرپر • متصل نیست")
+        self.webscraper_balance.setText(f"{balance} تومان" if connected else "— تومان")
+        self.webscraper_login.setText("کیف پول" if connected else "ورود به حساب")
+
+    def open_webscraper_account(self):
+        if self.wallet_panel.client.token:
+            self.menu.setCurrentRow(5)
+        else:
+            self.wallet_panel.open_login()
 
     def navigate(self, index):
         if not 0 <= index < len(PAGES):
