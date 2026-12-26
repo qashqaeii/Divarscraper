@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
 )
 from .browser import (ProviderRestriction, StopRequested, UnrecognizedPage,
                       extract, profile_dir, open_account_browser)
-from .contacts import SessionRotation, fetch_listing_contact
 from .listings import (MAX_LISTINGS, CONTACT_STATUS, Listing, export_xlsx, search_url,
                        canonical_listing_url, validate_results_url)
 from .theme import asset, button, card, Cover, icon_label, install_theme, label, note, application_icon, prepare_process_identity
@@ -76,20 +75,11 @@ class BrowserWorker(QThread):
             else:
                 city, query, limit = self.search[:3]
                 url_options = {"results_url": self.search[3]} if len(self.search) == 4 else {}
-                contact_lookup = None
-                if self.sessions:
-                    ring = SessionRotation(self.sessions, refresh=self._refresh_session,
-                                           on_session=self.session_updated.emit,
-                                           on_auth_error=self.session_error.emit)
-                    def contact_lookup(token, ring=ring):
-                        found, used = fetch_listing_contact(
-                            ring, token, stop=self.stop_event, notify=self.notice.emit)
-                        return found.phone, found.status, used.phone if used else ""
                 result = extract(self.path, city, query, limit, self.stop_event,
-                                 self.notice.emit, self.item.emit, self.progress.emit,
-                                 session=session,
-                                 on_session=self.session_updated.emit if record else None,
-                                 contact_lookup=contact_lookup, **url_options)
+                                self.notice.emit, self.item.emit, self.progress.emit,
+                                session=session,
+                                on_session=self.session_updated.emit if record else None,
+                                **url_options)
         except StopRequested:
             result = ("مرورگر بسته شد؛ نشست محلی محفوظ است." if self.search is None
                       else "عملیات متوقف شد؛ نتایج دریافت‌شده حفظ شده‌اند.")
@@ -910,15 +900,6 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "ورودی نامعتبر", str(exc))
             return
-        contact_sessions = []
-        if self.fetch_phones.isChecked():
-            usable = [record.session for record in self.vault.records.values() if self.session_usable(record)]
-            if active and self.session_usable(active):
-                usable = [active.session] + [item for item in usable if item.phone != active.phone]
-            if not usable:
-                QMessageBox.warning(self, "نشست دیوار", "برای استخراج شماره، حداقل یک نشست سالم لازم است.")
-                return
-            contact_sessions = usable
         if self.rows and QMessageBox.question(self, "جست‌وجوی جدید", "نتایج فعلی در جدول جایگزین می‌شوند. ادامه می‌دهید؟") != QMessageBox.StandardButton.Yes:
             return
         self.rows.clear()
@@ -933,7 +914,7 @@ class MainWindow(QMainWindow):
         self.bar.setFormat("%p%")
         self.bar.setRange(0, 0)
         self.search_status.setText("در حال باز کردن نتایج جست‌وجو…")
-        self.launch(search, contact_sessions)
+        self.launch(search)
 
     def stop_worker(self):
         if self.worker:

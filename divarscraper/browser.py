@@ -112,6 +112,28 @@ def collect_links(page, limit, stop, notify):
         page.wait_for_timeout(2000)
     return urls[:limit]
 
+def extract_phone_from_page(page):
+    """کلیک روی دکمه اطلاعات تماس و خواندن شماره از لینک tel:"""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    try:
+        btn = page.locator('button.post-actions__get-contact, button:has-text("اطلاعات تماس")').first
+        if btn.count() == 0:
+            return None
+        btn.click(timeout=5000)
+        page.wait_for_timeout(1500)
+        tel_link = page.locator('a[href^="tel:"]').first
+        if tel_link.count() == 0:
+            return None
+        href = tel_link.get_attribute("href")
+        if href and href.startswith("tel:"):
+            return href.replace("tel:", "").strip()
+        return None
+    except PlaywrightTimeout:
+        return None
+    except Exception:
+        return None
+
+
 
 def parse_visible_listing(page, url, city):
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
@@ -287,10 +309,10 @@ def extract(path, city, query, limit, stop, notify, on_item, on_progress, sessio
             status = navigate(detail, listing_url, stop)
             if status not in (404, 410):
                 listing = parse_visible_listing(detail, listing_url, city)
-                if listing and contact_lookup is not None:
-                    phone, status_name, via = contact_lookup(listing.token)
-                    listing = listing.with_contact(phone, status_name, via)
                 if listing:
+                    phone = extract_phone_from_page(detail)
+                    if phone:
+                        listing = listing.with_contact(phone, "ok", "")
                     on_item(listing)
                     saved += 1
             on_progress(index, len(urls), saved)
