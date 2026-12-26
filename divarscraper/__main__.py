@@ -129,7 +129,7 @@ class MainWindow(QMainWindow):
         self.rows: list[Listing] = []
         self.setWindowTitle("دیوار اسکرپر | Divarscraper")
         self.setWindowIcon(application_icon())
-        self.resize(1240, 800)
+        self.resize(1280, 820)
         self.setMinimumSize(820, 570)
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         shell = QWidget(objectName="shell")
@@ -219,10 +219,10 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if hasattr(self, "shortcut_layout"):
             compact = self.width() < 1000
-            self.sidebar.setFixedWidth(200 if compact else 224)
+            self.sidebar.setFixedWidth(192 if compact else 206)
             self.shortcut_layout.setDirection(QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight)
             for i in range(self.menu.count()):
-                self.menu.item(i).setSizeHint(QSize(150, 39 if self.height() < 650 else 43))
+                self.menu.item(i).setSizeHint(QSize(150, 36 if self.height() < 650 else 39))
 
     def update_province_field(self, *_):
         self.city.blockSignals(True)
@@ -1038,7 +1038,7 @@ def main():
         return 1
     try:
         window = MainWindow(path)
-        window.show()
+        window.showMaximized()
         return app.exec()
     finally:
         lock.unlock()
