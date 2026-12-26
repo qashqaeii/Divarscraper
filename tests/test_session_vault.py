@@ -58,6 +58,35 @@ class VaultTests(unittest.TestCase):
             vault.update_cookies(row.id, sample(token="other"))
             self.assertEqual(vault.active.session.access_values(), {"fake-credential"})
 
+    def test_confirmation_preserves_account_selection_and_device(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory)/"s.vault"
+            vault = SessionVault(path, TestProtector())
+            a = vault.put(AuthSession(sample().phone, sample().cookies, "server-device"))
+            b = vault.put(sample("09121111111", "second"))
+            vault.select(b.id)
+            vault.expire(a.id)
+            refreshed = vault.confirm_session(a.id, a.session)
+            self.assertEqual(refreshed.status, "verified")
+            self.assertEqual(vault.active_id, b.id)
+            reloaded = SessionVault(path, TestProtector())
+            self.assertEqual(reloaded.records[a.id].session.device_id, "server-device")
+            self.assertEqual(reloaded.active_id, b.id)
+            with self.assertRaises(VaultError):
+                reloaded.confirm_session(a.id, b.session)
+
+    def test_failed_write_preserves_old_vault_and_memory(self):
+        from unittest.mock import patch
+        with TemporaryDirectory() as directory:
+            vault = SessionVault(Path(directory)/"s.vault", TestProtector())
+            row = vault.put(sample())
+            before = vault.path.read_bytes()
+            with patch("divarscraper.session_vault.os.replace", side_effect=OSError):
+                with self.assertRaises(VaultError):
+                    vault.put(sample(token="changed"))
+            self.assertEqual(vault.path.read_bytes(), before)
+            self.assertEqual(vault.active, row)
+
     @unittest.skipUnless(os.name == "nt", "Windows DPAPI")
     def test_windows_dpapi_roundtrip(self):
         with TemporaryDirectory() as directory:

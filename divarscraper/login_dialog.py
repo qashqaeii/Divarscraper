@@ -306,9 +306,11 @@ class CheckDialog(QDialog):
                     self.updated = True
                 self.status.setText(str(job.error))
             else:
-                self.vault.put(job.result)
+                changed = job.result != self.record.session
+                self.record = self.vault.confirm_session(self.record.id, job.result)
                 self.updated = True
-                self.status.setText("نشست توسط دیوار تأیید و به‌روز شد.")
+                self.status.setText("نشست توسط دیوار تأیید شد؛ اطلاعات جدید ذخیره شد."
+                                    if changed else "نشست توسط دیوار تأیید شد؛ توکن تغییری نکرد.")
         except VaultError as exc:
             self.status.setText(str(exc))
         finally:

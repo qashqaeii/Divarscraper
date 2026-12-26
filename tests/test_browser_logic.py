@@ -137,3 +137,22 @@ class BrowserLogicTests(TestCase):
         self.assertEqual(events[0][0], "cookies")
         self.assertEqual(events[0][1][0]["value"], "fake")
         self.assertEqual(events[1:], ["navigate", "closed"])
+
+
+    def test_browser_snapshot_preserves_device_and_cookie_scope(self):
+        from divarscraper.browser import _snapshot
+        from divarscraper.divar_auth import AuthSession
+        session = AuthSession("09120000000", [
+            dict(name="sAccessToken", value="fake", domain=".divar.ir", path="/",
+                 secure=True, http_only=True, domain_specified=True, expires=None)], "server-id")
+        ctx = Context([], False)
+        ctx.cookies = lambda: [
+            dict(name="sAccessToken", value="fake", domain=".divar.ir", path="/",
+                 expires=-1, secure=True, httpOnly=True, sameSite="Lax"),
+            dict(name="did", value="server-device", domain="divar.ir", path="/", expires=-1, secure=True),
+            dict(name="sAccessToken", value="unrelated", domain="example.org", path="/", expires=-1)]
+        fresh = _snapshot(ctx, session)
+        self.assertEqual(fresh.device_id, "server-id")
+        self.assertEqual(len(fresh.cookies), 2)
+        self.assertEqual(fresh.cookies[0]["domain"], "divar.ir")
+        self.assertTrue(fresh.has_usable_access())

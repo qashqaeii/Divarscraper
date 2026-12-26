@@ -158,7 +158,7 @@ def _browser_cookies(session):
 
 
 def _snapshot(context, session):
-    from .divar_auth import AuthSession, COOKIE_DOMAINS, COOKIE_NAMES
+    from .divar_auth import COOKIE_DOMAINS, COOKIE_NAMES
     import time
     cookies = []
     for c in context.cookies():
@@ -172,8 +172,8 @@ def _snapshot(context, session):
                             domain_specified=c["domain"].startswith("."), http_only=c.get("httpOnly", False),
                             same_site=c.get("sameSite")))
     if any(c["name"] == "sAccessToken" for c in cookies):
-        fresh = AuthSession(session.phone, cookies)
-        if session.same_identity(fresh):
+        fresh = session.with_cookies(sorted(cookies, key=lambda c: (c["name"], c["domain"], c["path"])))
+        if session.same_identity(fresh) and fresh.has_usable_access():
             return fresh
     return None
 
@@ -277,6 +277,7 @@ def extract(path, city, query, limit, stop, notify, on_item, on_progress, sessio
         urls = collect_links(search, limit, stop, notify)
         detail = ctx.new_page() if urls else None
         saved = 0
+        last = session
         for index, listing_url in enumerate(urls, 1):
             check_stop(stop)
             status = navigate(detail, listing_url, stop)
@@ -286,6 +287,15 @@ def extract(path, city, query, limit, stop, notify, on_item, on_progress, sessio
                     on_item(listing)
                     saved += 1
             on_progress(index, len(urls), saved)
+            if last is not None and on_session is not None:
+                from playwright.sync_api import Error as PlaywrightError
+                try:
+                    fresh = _snapshot(ctx, last)
+                except PlaywrightError:
+                    fresh = None
+                if fresh is not None and fresh != last:
+                    on_session(fresh)
+                    last = fresh
             if index < len(urls):
                 # Conservative, sequential browsing; stop promptly when asked.
                 if stop.wait(2.0):

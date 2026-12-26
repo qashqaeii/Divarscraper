@@ -5,7 +5,7 @@ import json
 import sys
 from threading import Event
 
-from PySide6.QtCore import Qt, QThread, Signal, QLockFile, QUrl, QSize, QTimer, QItemSelectionModel
+from PySide6.QtCore import Qt, QThread, Signal, QLockFile, QUrl, QSize, QTimer, QItemSelectionModel, Slot
 from PySide6.QtGui import QDesktopServices, QIcon, QBrush, QColor
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
@@ -19,6 +19,7 @@ from .listings import MAX_LISTINGS, Listing, export_xlsx, search_url, canonical_
 from .theme import asset, button, card, Cover, icon_label, install_theme, label, note, application_icon, prepare_process_identity
 from .session_vault import SessionVault, VaultError
 from .login_dialog import LoginDialog, CheckDialog, AuthThrottle
+from .divar_auth import AuthError, DivarAuthClient
 from . import __version__
 
 PAGES = ["میز کار", "استخراج از دیوار", "نتایج", "تاریخچه", "بازاریابی", "کیف پول", "تنظیمات"]
@@ -34,6 +35,8 @@ class BrowserWorker(QThread):
     progress = Signal(int, int, int)
     outcome = Signal(str)
     session_updated = Signal(object)
+    session_confirmed = Signal(object)
+    session_error = Signal(object)
 
     def __init__(self, path: Path, search, session_record=None, parent=None):
         super().__init__(parent)
@@ -43,20 +46,36 @@ class BrowserWorker(QThread):
     def run(self):
         try:
             record = self.session_record
+            session = record.session if record else None
+            if session is not None and not session.has_usable_access():
+                if self.stop_event.is_set():
+                    raise StopRequested()
+                client = DivarAuthClient()
+                try:
+                    self.notice.emit("در حال تمدید نشست انتخاب‌شده…")
+                    session = client.ensure_fresh_session(session)
+                    self.session_confirmed.emit(session)
+                finally:
+                    client.close()
+            if self.stop_event.is_set():
+                raise StopRequested()
             if self.search is None:
                 if record is None:
                     raise ValueError("نشست انتخاب‌شده پیدا نشد.")
-                result = open_account_browser(self.path, record.session, self.stop_event,
+                result = open_account_browser(self.path, session, self.stop_event,
                                               self.notice.emit, self.session_updated.emit)
             else:
                 city, query, limit = self.search
                 result = extract(self.path, city, query, limit, self.stop_event,
                                  self.notice.emit, self.item.emit, self.progress.emit,
-                                 session=record.session if record else None,
+                                 session=session,
                                  on_session=self.session_updated.emit if record else None)
         except StopRequested:
             result = ("مرورگر بسته شد؛ نشست محلی محفوظ است." if self.search is None
                       else "عملیات متوقف شد؛ نتایج دریافت‌شده حفظ شده‌اند.")
+        except AuthError as exc:
+            self.session_error.emit(exc)
+            result = str(exc)
         except (ProviderRestriction, UnrecognizedPage, ValueError) as exc:
             result = str(exc)
         except FileNotFoundError as exc:
@@ -520,8 +539,7 @@ class MainWindow(QMainWindow):
     def session_usable(record):
         if record is None or record.status != "verified":
             return False
-        expiry = record.session.access_expiry()
-        return expiry is None or expiry > time.time()
+        return record.session.has_usable_access() or record.session.has_refresh()
 
     def refresh_profile_status(self, select_id=None):
         from datetime import datetime
@@ -530,9 +548,10 @@ class MainWindow(QMainWindow):
             message = self.vault.error
         elif active:
             expired = active.status == "expired"
-            expiry = active.session.access_expiry()
-            stale = expired or (expiry is not None and expiry <= time.time())
-            message = f"حساب انتخاب‌شده: {active.phone} — " + ("نیازمند بررسی نشست" if stale else "نشست ذخیره شده")
+            stale = expired or not active.session.has_usable_access()
+            state = ("نیازمند ورود مجدد" if expired else "آماده تمدید نشست" if stale and active.session.has_refresh()
+                     else "نیازمند بررسی نشست" if stale else "نشست ذخیره‌شده")
+            message = f"حساب انتخاب‌شده: {active.phone} — {state}"
         elif self.vault.records:
             message = "یک حساب را از جدول انتخاب کنید."
         else:
@@ -547,9 +566,10 @@ class MainWindow(QMainWindow):
         selected_row = None
         for row_index, record in enumerate(self.vault.records.values()):
             self.sessions_table.insertRow(row_index)
-            expires = record.session.access_expiry()
-            stale = record.status == "expired" or (expires is not None and expires <= time.time())
-            status = "نیازمند بررسی" if stale else "ذخیره شده"
+            stale = record.status == "expired" or not record.session.has_usable_access()
+            status = ("نیازمند ورود مجدد" if record.status == "expired"
+                      else "آماده تمدید" if stale and record.session.has_refresh()
+                      else "نیازمند بررسی" if stale else "ذخیره شده")
             if record.id == self.vault.active_id:
                 status += " • انتخاب‌شده"
             try:
@@ -627,6 +647,9 @@ class MainWindow(QMainWindow):
     def launch_account_browser(self, record):
         if self.worker or not self.session_usable(record):
             return
+        if not record.session.has_usable_access() and self.auth_throttle.remaining():
+            self.login_status.setText("تمدید نشست فعلاً محدود است؛ کمی صبر کنید و دوباره تلاش کنید.")
+            return
         try:
             if self.vault.active_id != record.id:
                 self.vault.select(record.id)
@@ -638,7 +661,7 @@ class MainWindow(QMainWindow):
         self.set_busy(True)
         self.worker.notice.connect(self.login_status.setText)
         self.worker.outcome.connect(self.login_status.setText)
-        self.worker.session_updated.connect(lambda session, key=record.id: self.persist_session_update(key, session))
+        self.connect_session_signals()
         self.worker.finished.connect(self.worker_finished)
         self.search_status.setText("مرورگر حساب دیوار باز است؛ برای استخراج ابتدا آن را ببندید.")
         self.worker.start()
@@ -646,7 +669,7 @@ class MainWindow(QMainWindow):
     def set_busy(self, busy):
         for widget in (self.start, self.login, self.province, self.city, self.region, self.query, self.limit, self.permission):
             widget.setEnabled(not busy)
-        self.slug.setEnabled(not busy)
+        self.slug.setEnabled(not busy and not self.slug.isHidden())
         self.region.setEnabled(not busy and self.region.count() > 1)
         self.stop.setEnabled(busy and self.worker is not None and self.worker.search is not None)
         self.sessions_table.setEnabled(not busy)
@@ -665,15 +688,40 @@ class MainWindow(QMainWindow):
         self.worker.item.connect(self.append_result)
         self.worker.progress.connect(self.on_progress)
         if record:
-            self.worker.session_updated.connect(lambda session, key=record.id: self.persist_session_update(key, session))
+            self.connect_session_signals()
         self.worker.finished.connect(self.worker_finished)
         self.worker.start()
 
-    def persist_session_update(self, key, session):
-        try:
-            self.vault.update_cookies(key, session)
-        except VaultError as exc:
-            self.login_status.setText(str(exc))
+    def connect_session_signals(self):
+        # Bound QObject slots run on the GUI thread; vault writes are serialized.
+        self.worker.session_updated.connect(self.persist_worker_session_update)
+        self.worker.session_confirmed.connect(self.persist_worker_session_confirmation)
+        self.worker.session_error.connect(self.handle_worker_session_error)
+
+    @Slot(object)
+    def persist_worker_session_update(self, session):
+        if self.worker and self.worker.session_record:
+            try:
+                self.vault.update_cookies(self.worker.session_record.id, session)
+            except VaultError as exc:
+                self.login_status.setText(str(exc))
+
+    @Slot(object)
+    def persist_worker_session_confirmation(self, session):
+        if self.worker and self.worker.session_record:
+            try:
+                self.vault.confirm_session(self.worker.session_record.id, session)
+            except VaultError as exc:
+                self.login_status.setText(str(exc))
+
+    @Slot(object)
+    def handle_worker_session_error(self, error):
+        self.auth_throttle.hold(error.retry_after)
+        if error.expired and self.worker and self.worker.session_record:
+            try:
+                self.vault.expire(self.worker.session_record.id)
+            except VaultError as exc:
+                self.login_status.setText(str(exc))
 
     def start_search(self):
         if self.worker:
@@ -683,9 +731,11 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "نشست دیوار", "ابتدا یک حساب معتبر را در تنظیمات انتخاب کنید.")
             return
         if active:
-            expiry = active.session.access_expiry()
-            if active.status == "expired" or (expiry is not None and expiry <= time.time()):
+            if not self.session_usable(active):
                 QMessageBox.warning(self, "بررسی نشست", "اعتبار نشست نیازمند بررسی است. از تنظیمات، نشست را بررسی کنید.")
+                return
+            if not active.session.has_usable_access() and self.auth_throttle.remaining():
+                QMessageBox.warning(self, "بررسی نشست", "تمدید نشست فعلاً محدود است؛ کمی صبر کنید.")
                 return
         if not self.permission.isChecked():
             QMessageBox.warning(self, "تأیید مجوز", "ابتدا رعایت محدودیت‌های دیوار و داشتن مجوز لازم را تأیید کنید.")

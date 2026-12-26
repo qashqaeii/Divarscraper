@@ -292,3 +292,24 @@ class DesktopUiTests(unittest.TestCase):
                     w.worker.stop_event.set()
                     self.settle(lambda: w.worker is None)
                 w.close()
+
+
+    def test_worker_refreshes_only_selected_account_before_preview(self):
+        from divarscraper.__main__ import BrowserWorker
+        from divarscraper.session_vault import SessionVault
+        from test_session_vault import TestProtector
+        from test_auth_api import fixture_session
+        with TemporaryDirectory() as directory:
+            vault = SessionVault(Path(directory)/"s.vault", TestProtector())
+            old = fixture_session(expiry=time.time()-60)
+            record = vault.put(old)
+            refreshed = fixture_session(expiry=time.time()+600)
+            worker = BrowserWorker(Path(directory)/"profile", None, record)
+            confirmed = []
+            worker.session_confirmed.connect(confirmed.append)
+            with patch("divarscraper.__main__.DivarAuthClient") as factory, patch("divarscraper.__main__.open_account_browser", return_value="done") as preview:
+                factory.return_value.ensure_fresh_session.return_value = refreshed
+                worker.run()
+                factory.return_value.ensure_fresh_session.assert_called_once_with(old)
+                self.assertEqual(preview.call_args.args[1], refreshed)
+                self.assertEqual(confirmed, [refreshed])

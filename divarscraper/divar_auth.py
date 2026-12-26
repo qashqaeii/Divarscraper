@@ -16,13 +16,15 @@ from http.cookiejar import Cookie
 
 import requests
 
+from . import __version__
+
 API = "https://api.divar.ir"
 WEB = "https://divar.ir"
 OTP_TTL = 120
 MIN_RESEND = 60
 DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 COOKIE_DOMAINS = {"divar.ir", ".divar.ir", "api.divar.ir", ".api.divar.ir"}
-COOKIE_NAMES = {"sAccessToken", "sRefreshToken", "sFrontToken", "csid", "did", "cdid", "player_id"}
+COOKIE_NAMES = {"sAccessToken", "sRefreshToken", "sFrontToken", "csid", "did", "cdid", "player_id", "city", "multi-city", "theme"}
 
 
 class AuthError(Exception):
@@ -102,7 +104,7 @@ def cookie_payload(jar):
         result.append(dict(name=c.name, value=c.value, domain=c.domain, path=c.path or "/",
                            expires=c.expires, secure=bool(c.secure), domain_specified=bool(c.domain_specified),
                            http_only="httponly" in rest, same_site=rest.get("samesite")))
-    return result
+    return sorted(result, key=lambda c: (c["name"], c["domain"], c["path"]))
 
 
 def import_cookie_payload(jar, payload):
@@ -126,9 +128,14 @@ def import_cookie_payload(jar, payload):
 class AuthSession:
     phone: str
     cookies: list = field(repr=False)
+    # Persist only the identifier issued by Divar during this account's login.
+    device_id: str | None = field(default=None, repr=False)
+
+    def with_cookies(self, cookies):
+        return AuthSession(self.phone, cookies, self.device_id)
 
     def access_values(self):
-        return {c["value"] for c in self.cookies if c.get("name") == "sAccessToken"}
+        return {c["value"] for c in self.cookies if c.get("name") == "sAccessToken" and c.get("value")}
 
     def same_identity(self, other):
         if self.phone != other.phone:
@@ -136,16 +143,46 @@ class AuthSession:
         old, new = self.access_values(), other.access_values()
         if len(old) != 1 or len(new) != 1:
             return False
+        a, b = _jwt_claims(next(iter(old))), _jwt_claims(next(iter(new)))
+        # Only local consistency hints from tokens already issued by the service.
+        # Claims alone never authorize a request or login.
+        def claim_phone(claims):
+            raw = claims.get("phoneNumber") or claims.get("phone")
+            return normalize_phone(raw) if raw else None
+
+        try:
+            pa, pb = claim_phone(a), claim_phone(b)
+        except AuthError:
+            return False
+        if any(p is not None and p != self.phone for p in (pa, pb)):
+            return False
         if old == new:
             return True
-        a, b = _jwt_claims(next(iter(old))), _jwt_claims(next(iter(new)))
-        return bool(a.get("sub") and a.get("sub") == b.get("sub") and a.get("iss") == b.get("iss"))
+        if a.get("iss") != b.get("iss"):
+            return False
+        if a.get("sub") or b.get("sub"):
+            return bool(a.get("sub") and a.get("sub") == b.get("sub"))
+        return bool(pa and pa == pb == self.phone)
 
     def access_expiry(self):
+        expiries = []
         for cookie in self.cookies:
             if cookie.get("name") == "sAccessToken":
-                return _jwt_expiry(cookie["value"]) or cookie.get("expires")
-        return None
+                for expiry in (_jwt_expiry(cookie["value"]), cookie.get("expires")):
+                    if expiry is not None:
+                        expiries.append(expiry)
+        return min(expiries, default=None)
+
+    def has_usable_access(self, *, leeway=0):
+        """Local eligibility only; not proof of server-side authorization."""
+        expiry = self.access_expiry()
+        return len(self.access_values()) == 1 and (expiry is None or expiry > time.time() + leeway)
+
+    def has_refresh(self):
+        return any(c.get("name") == "sRefreshToken" and c.get("value")
+                   and (c.get("expires") is None or c["expires"] > time.time())
+                   for c in self.cookies)
+
 
 
 class DivarAuthClient:
@@ -153,11 +190,12 @@ class DivarAuthClient:
 
     def __init__(self, http=None, *, clock=time.monotonic):
         self.http = http or requests.Session()
-        self.http.headers.update({"User-Agent": "Divarscraper/0.5.1",
+        self.http.headers.update({"User-Agent": f"Divarscraper/{__version__}",
                                   "Accept-Language": "fa-IR,fa;q=0.9",
                                   "Origin": WEB, "Referer": WEB + "/"})
         self.clock = clock
         self.phone = None
+        self.device_id = None
         self.pending = None
         self.deadline = 0
 
@@ -190,44 +228,41 @@ class DivarAuthClient:
             raise AuthError("دیوار درخواست را تأیید نکرد. بعداً دوباره تلاش کنید.")
         if warmup:
             return {}
+        if refresh:
+            # Refresh is a cookie protocol, not a JSON response contract.
+            return response
         # Report only safe response metadata, never response bodies or credentials.
         content_type = response.headers.get("Content-Type", "").split(";")[0].lower()
         kind = {"text/html": "HTML", "application/json": "JSON", "text/plain": "TEXT"}.get(content_type, "OTHER")
         unknown = f"پاسخ سرویس احراز هویت قابل شناسایی نیست (HTTP {status}, {kind})؛ نشست قبلی حذف نشد."
-        # The refresh endpoint may return a blank or plain OK body instead of JSON.
-        # Do not accept arbitrary HTML or unknown responses as successful refreshes.
-        if refresh and response.content.strip() in (b"", b"OK", b'"OK"'):
-            # Explicit acknowledgements are supported for both HTTP 200 and 204.
-            payload = {}
-        else:
-            try:
-                payload = response.json()
-            except (ValueError, TypeError):
-                raise AuthError(unknown) from None
-            if refresh and payload == "OK":
-                payload = {"status": "OK"}
-            if not isinstance(payload, dict):
-                raise AuthError(unknown)
-        # The web auth response may deliver its frontend token as a header
-        # rather than Set-Cookie. Only consume it from successful auth responses.
-        if (consume and payload.get("status") == "OK") or (refresh and payload.get("status") in ("OK", None)):
-            front = response.headers.get("front-token") or response.headers.get("Front-Token")
-            if front and front.lower() != "remove":
-                existing = [c for c in self.http.cookies if c.name == "sFrontToken"
-                            and c.domain in {"divar.ir", ".divar.ir"} and c.path == "/"]
-                if not any(c.value == front and (c.expires is None or c.expires > time.time()) for c in existing):
-                    # Avoid competing stale frontend cookies. Do not copy or
-                    # broaden any access/refresh cookie or modify API-only scope.
-                    for cookie in existing:
-                        self.http.cookies.clear(cookie.domain, cookie.path, cookie.name)
-                    import_cookie_payload(self.http.cookies, [{
-                        "name": "sFrontToken", "value": front, "domain": "divar.ir", "path": "/",
-                        "domain_specified": False, "secure": True, "http_only": False,
-                        "same_site": "Lax", "expires": None,
-                    }])
-            elif front and front.lower() == "remove":
-                raise AuthError("دیوار نشست را پایان داده است؛ دوباره وارد شوید.", expired=True)
+        try:
+            payload = response.json()
+        except (ValueError, TypeError):
+            raise AuthError(unknown) from None
+        if not isinstance(payload, dict):
+            raise AuthError(unknown)
+        if consume and payload.get("status") == "OK":
+            self._apply_front_token(response)
         return payload
+
+    def _apply_front_token(self, response):
+        front = response.headers.get("front-token") or response.headers.get("Front-Token")
+        if not front:
+            return
+        if front.lower() == "remove":
+            raise AuthError("دیوار نشست را پایان داده است؛ دوباره وارد شوید.", expired=True)
+        existing = [c for c in self.http.cookies if c.name == "sFrontToken"
+                    and c.domain in {"divar.ir", ".divar.ir"} and c.path == "/"]
+        if any(c.value == front and (c.expires is None or c.expires > time.time()) for c in existing):
+            return
+        # The header is issued for the frontend; never alter access/refresh scope.
+        for cookie in existing:
+            self.http.cookies.clear(cookie.domain, cookie.path, cookie.name)
+        import_cookie_payload(self.http.cookies, [{
+            "name": "sFrontToken", "value": front, "domain": "divar.ir", "path": "/",
+            "domain_specified": False, "secure": True, "http_only": False,
+            "same_site": "Lax", "expires": None,
+        }])
 
     def _page(self, number, fields=None):
         spec = {"page": number, "is_reload": False}
@@ -246,6 +281,8 @@ class DivarAuthClient:
         phone = normalize_phone(phone)
         self.pending = None
         self.phone = None
+        self.device_id = None
+        self.http.cookies.clear()
         # HTTP request only, not a browser or browser window.
         self._request("GET", WEB + "/s/tehran", warmup=True)
         self._page(0)
@@ -255,6 +292,7 @@ class DivarAuthClient:
         if not preauth or not device:
             raise AuthError("دیوار مرحله ورود را تأیید نکرد یا نیازمند بررسی بیشتری است. کد مجدداً درخواست نشد.")
         self.pending = (preauth, device)
+        self.device_id = device
         self.phone = phone
         self.deadline = self.clock() + OTP_TTL
         return phone
@@ -290,27 +328,63 @@ class DivarAuthClient:
         cookies = cookie_payload(self.http.cookies)
         if not any(c["name"] == "sAccessToken" for c in cookies):
             raise AuthError("دیوار نشست قابل استفاده صادر نکرد. ورود ثبت نشد.")
-        session = AuthSession(phone, cookies)
-        expiry = session.access_expiry()
-        if expiry is not None and expiry <= time.time():
+        session = AuthSession(phone, cookies, self.device_id)
+        if len(session.access_values()) != 1:
+            raise AuthError("اطلاعات نشست با یکدیگر سازگار نیستند؛ نشست قبلی حفظ شد.")
+        if not session.has_usable_access():
             raise AuthError("نشست صادرشده منقضی است؛ دوباره وارد شوید.", expired=True)
         return session
 
+    def ensure_fresh_session(self, session: AuthSession):
+        """Reuse the selected account's locally usable credential; refresh only if needed."""
+        if session.has_usable_access():
+            return session
+        return self.check_session(session)
+
     def check_session(self, session: AuthSession):
-        """One user-initiated refresh; a rejection never triggers another account."""
+        """One explicit refresh. Unknown response formats need actual fresh cookie evidence."""
         self.http.cookies.clear()
         import_cookie_payload(self.http.cookies, session.cookies)
-        if not any(c["name"] == "sRefreshToken" for c in cookie_payload(self.http.cookies)):
-            raise AuthError("نشست قابل تمدید نیست. دوباره وارد شوید.", expired=True)
-        result = self._request("POST", API + "/v8/authenticate/session/refresh",
-                               headers={"Accept": "application/json", "rid": "session", "st-auth-mode": "cookie"}, refresh=True)
-        if result.get("status") not in ("OK", None):
-            raise AuthError("تمدید نشست تأیید نشد؛ نشست قبلی حفظ شد. پاسخ سرویس نیازمند بررسی است.")
-        # A session refresh may return a JSON body or an empty success response.
-        fresh = self._session(session.phone)
+        self.device_id = session.device_id
+        if not session.has_refresh():
+            raise AuthError("نشست قابل تمدید نیست. برای تمدید دوباره وارد شوید.", expired=not session.has_usable_access())
+        response = self._request("POST", API + "/v8/authenticate/session/refresh",
+                                 headers={"Accept": "application/json", "rid": "session", "st-auth-mode": "cookie"},
+                                 refresh=True)
+        content_type = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        body = response.content.strip()
+        front = response.headers.get("front-token") or response.headers.get("Front-Token")
+        if front and front.lower() == "remove":
+            raise AuthError("دیوار نشست را پایان داده است؛ دوباره وارد شوید.", expired=True)
+        if content_type == "text/html" or body.startswith(b"<"):
+            raise AuthError("صفحه غیرمنتظره از دیوار دریافت شد؛ نشست قبلی حفظ شد.")
+        try:
+            payload = response.json() if body else None
+        except (ValueError, TypeError):
+            payload = None
+        explicit_ok = body in (b"OK", b'"OK"') or payload == "OK"
+        if isinstance(payload, dict):
+            status = payload.get("status")
+            if status is not None and status != "OK":
+                raise AuthError("تمدید نشست از طرف دیوار تأیید نشد؛ نشست قبلی حفظ شد.")
+            if (payload.get("error") or payload.get("errors") or payload.get("success") is False
+                    or payload.get("action") or payload.get("challenge")):
+                raise AuthError("دیوار خطای تمدید نشست برگرداند؛ نشست قبلی حفظ شد.")
+            explicit_ok = explicit_ok or status == "OK"
+
+        # requests handles Set-Cookie (including removals, paths and flags) on the
+        # original session. Never replay a token from the body or invent a cookie.
+        fresh = session.with_cookies(cookie_payload(self.http.cookies))
+        if not fresh.has_usable_access():
+            raise AuthError("توکن قابل استفاده‌ای از تمدید دریافت نشد؛ نشست قبلی حفظ شد.")
         if not session.same_identity(fresh):
             raise AuthError("هویت نشست پس از تمدید قابل تطبیق نیست؛ نشست قبلی حفظ شد.")
-        expires = fresh.access_expiry()
-        if expires is not None and expires <= time.time():
-            raise AuthError("نشست منقضی شده است؛ دوباره وارد شوید.", expired=True)
-        return fresh
+        old_exp, new_exp = session.access_expiry(), fresh.access_expiry()
+        renewed = (session.access_values() != fresh.access_values()
+                   or (old_exp is not None and new_exp is not None and new_exp > old_exp))
+        if not explicit_ok and not renewed:
+            # Expose safe metadata only; never log raw JSON, cookies or headers.
+            kind = {"application/json": "JSON", "text/plain": "TEXT"}.get(content_type, "OTHER")
+            raise AuthError(f"تمدید نشست تأیید نشد (HTTP {response.status_code}, {kind})؛ توکن تازه دریافت نشد و نشست قبلی حفظ شد.")
+        self._apply_front_token(response)
+        return session.with_cookies(cookie_payload(self.http.cookies))
