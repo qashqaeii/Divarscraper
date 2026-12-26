@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+from urllib.parse import urlencode
 
 from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
@@ -85,18 +86,30 @@ class WalletClient(QObject):
         self.manager = QNetworkAccessManager(self)
         self.token = ""
 
-    def request(self, operation, done):
-        if operation not in ("wallet", "revoke") or not valid_token(self.token):
+    def request(self, operation, done, data=None, public=False):
+        operations = {"wallet": ("wallet/", "GET"), "revoke": ("revoke/", "POST"),
+                      "auth/password": ("auth/password/", "POST"),
+                      "auth/otp/request": ("auth/otp/request/", "POST"),
+                      "auth/otp/verify": ("auth/otp/verify/", "POST"),
+                      "topup/settings": ("wallet/topup/settings/", "GET"),
+                      "topup": ("wallet/topup/", "POST"),
+                      "topup/report": ("wallet/topup/report/", "POST")}
+        if operation not in operations or (not public and not valid_token(self.token)):
             raise ValueError("Invalid wallet request")
+        if public != operation.startswith("auth/"):
+            raise ValueError("Invalid request scope")
         token = self.token
-        req = QNetworkRequest(QUrl(API_PREFIX + operation + "/"))
+        path, method = operations[operation]
+        req = QNetworkRequest(QUrl(API_PREFIX + path))
         req.setRawHeader(b"Accept", b"application/json")
-        req.setRawHeader(b"Authorization", ("Bearer " + token).encode("ascii"))
+        if not public:
+            req.setRawHeader(b"Authorization", ("Bearer " + token).encode("ascii"))
         req.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
                          QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
         req.setTransferTimeout(TIMEOUT_MS)
-        if operation == "revoke":
-            reply = self.manager.post(req, b"")
+        if method == "POST":
+            req.setRawHeader(b"Content-Type", b"application/x-www-form-urlencoded")
+            reply = self.manager.post(req, urlencode(data or {}).encode("utf-8"))
         else:
             reply = self.manager.get(req)
         deadline = QTimer(reply)
@@ -109,7 +122,7 @@ class WalletClient(QObject):
                 return
             completed = True
             deadline.stop()
-            if token == self.token:
+            if public or token == self.token:
                 done(payload, error, status)
 
         def expire():
@@ -132,7 +145,13 @@ class WalletClient(QObject):
                     error = "اعتبار اتصال پایان یافته است. دوباره متصل شوید."
                 elif not status:
                     error = "اتصال به وب‌اسکرپر برقرار نشد."
-                elif not 200 <= status < 300 or not content_type.lower().startswith("application/json"):
+                elif not 200 <= status < 300:
+                    try:
+                        message = json.loads(raw).get("error", "") if len(raw) < 8192 else ""
+                        error = str(message)[:240] or "درخواست ناموفق بود."
+                    except Exception:
+                        error = "درخواست ناموفق بود."
+                elif not content_type.lower().startswith("application/json"):
                     error = "پاسخ سرور نامعتبر است. نسخه سرور و اتصال را بررسی کنید."
                 elif len(raw) > 1024 * 1024:
                     error = "پاسخ سرور بیش از حد بزرگ است."
@@ -140,10 +159,12 @@ class WalletClient(QObject):
                     value = json.loads(raw)
                     if operation == "wallet":
                         payload = wallet_payload(value)
-                    elif isinstance(value, dict) and value.get("ok") is True:
+                    elif isinstance(value, dict):
+                        if operation == "revoke" and value.get("ok") is not True:
+                            raise ValueError("Invalid revoke response")
                         payload = value
                     else:
-                        raise ValueError("Invalid revoke response")
+                        raise ValueError("Invalid response")
             except Exception:
                 error = "خواندن پاسخ سرور ناموفق بود."
             finally:
