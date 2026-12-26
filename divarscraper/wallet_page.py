@@ -1,5 +1,5 @@
 """RTL wallet panel with no dependency on the extraction worker or Divar sessions."""
-from PySide6.QtCore import QCalendar, QDateTime, Qt, QTimeZone, QUrl
+from PySide6.QtCore import QCalendar, QDateTime, Qt, QTimeZone, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QDialog, QComboBox, QLabel, QHBoxLayout, QHeaderView, QLineEdit, QTableWidget,
                               QTableWidgetItem, QVBoxLayout, QWidget)
@@ -20,6 +20,8 @@ def display_time(value):
 
 
 class WalletPanel(QWidget):
+    account_changed = Signal(bool, str, str)
+
     def __init__(self, path, parent=None, *, client=None, store=None):
         super().__init__(parent)
         self.store = store if store is not None else WalletTokenStore(path)
@@ -116,6 +118,9 @@ class WalletPanel(QWidget):
             widget.setVisible(has_token)
             widget.setEnabled(has_token and not self.busy)
         self.topup.setEnabled(self.confirmed and not self.busy)
+        self.account_changed.emit(has_token and self.confirmed,
+                                  self.status.text() if has_token else "",
+                                  self.balance.text() if self.confirmed else "—")
 
     def clear_values(self):
         self.confirmed = False
