@@ -82,8 +82,9 @@ class WalletTests(unittest.TestCase):
         store, client = FakeStore(), Client()
         panel = WalletPanel(Path("unused"), client=client, store=store)
         try:
-            panel.code.setText(TOKEN)
-            panel.connect_wallet()
+            self.assertTrue(panel.login_action.isVisible() or not panel.login_action.isHidden())
+            client.token = TOKEN
+            panel.refresh(save=True)
             self.assertTrue(panel.busy)
             self.assertEqual(client.operation, "wallet")
             client.done(PAYLOAD, None, 200)
