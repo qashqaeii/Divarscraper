@@ -24,11 +24,11 @@ from .login_dialog import LoginDialog, CheckDialog, AuthThrottle
 from .divar_auth import AuthError, DivarAuthClient
 from . import __version__
 
-PAGES = ["میز کار", "استخراج از دیوار", "نتایج", "تاریخچه", "بازاریابی", "کیف پول", "تنظیمات"]
+PAGES = ["میز کار", "استخراج از دیوار", "نتایج", "تاریخچه", "بازاریابی", "تنظیمات"]
 CITIES = [("تهران", "tehran"), ("شیراز", "shiraz"), ("مشهد", "mashhad"),
           ("اصفهان", "isfahan"), ("کرج", "karaj"), ("تبریز", "tabriz"),
           ("اهواز", "ahvaz"), ("رشت", "rasht"), ("قم", "qom"), ("شهر دیگر", "")]
-NAV_ICONS = ["home", "search", "results", "history", "marketing", "wallet", "settings"]
+NAV_ICONS = ["home", "search", "results", "history", "marketing", "settings"]
 
 
 class BrowserWorker(QThread):
@@ -191,7 +191,6 @@ class MainWindow(QMainWindow):
         self.build_results()
         self.placeholder("تاریخچه", "تاریخچه دائمی هنوز فعال نیست. پیش از خروج، نتایج این اجرا را به Excel صادر کنید.", "history", "مشاهده نتایج", 2)
         self.placeholder("بازاریابی", "این بخش هنوز متصل نیست. شماره‌های همین اجرا در نتایج و فایل Excel هستند.", "marketing")
-        self.placeholder("کیف پول", "اتصال به وب‌اسکرپر و کسر هزینه هنوز فعال نشده است.", "wallet")
         self.build_settings()
         self.menu.currentRowChanged.connect(self.navigate)
         self.menu.setCurrentRow(0)
@@ -332,7 +331,7 @@ class MainWindow(QMainWindow):
         self.shortcut_layout = shortcuts
         shortcuts.setSpacing(12)
         for glyph, title, description, target in (
-            ("shield", "مدیریت نشست دیوار", "ورود با شماره و کد تأیید", 6),
+            ("shield", "مدیریت نشست دیوار", "ورود با شماره و کد تأیید", 5),
             ("results", "نتایج جست‌وجو", "بازکردن آگهی‌ها و دریافت فایل اکسل", 2),
         ):
             frame = card()
