@@ -65,7 +65,7 @@ class DesktopUiTests(unittest.TestCase):
             w.show()
             self.app.processEvents()
             try:
-                self.assertEqual(w.pages.count(), 7)
+                self.assertEqual(w.pages.count(), 6)
                 self.assertEqual(w.layoutDirection(), Qt.LayoutDirection.RightToLeft)
                 self.assertEqual(w.menu.currentRow(), 0)
                 w.menu.setCurrentRow(1)
@@ -89,8 +89,27 @@ class DesktopUiTests(unittest.TestCase):
                 w.resize(820, 570)
                 self.app.processEvents()
                 self.assertEqual(w.sidebar.width(), 200)
-                w.menu.setCurrentRow(6)
-                self.assertEqual(w.pages.currentIndex(), 6)
+                w.menu.setCurrentRow(5)
+                self.assertEqual(w.pages.currentIndex(), 5)
+            finally:
+                w.close()
+
+    def test_saved_history_keeps_live_results_unchanged(self):
+        with TemporaryDirectory() as directory:
+            w = MainWindow(Path(directory) / "profile")
+            try:
+                w.append_result(Listing("test001", "https://divar.ir/v/test001", "نتیجه زنده", "tehran"))
+                w.show_history_result({"id": "ef895988-93d6-4efb-950b-37b05cda192e",
+                    "query": "آزمایش", "finished_at": "2026-01-01T10:00:00+00:00",
+                    "records": [{"title": "قدیمی", "url": "https://divar.ir/v/test002", "city": "shiraz"}]})
+                self.assertEqual(w.menu.currentRow(), 2)
+                self.assertEqual(w.results_mode.currentIndex(), 1)
+                self.assertEqual(w.archived_results.table.rowCount(), 1)
+                self.assertEqual(w.rows[0].title, "نتیجه زنده")
+                self.assertEqual(w.table.rowCount(), 1)
+                w.show_history_result(None)
+                self.assertEqual(w.results_mode.currentIndex(), 0)
+                self.assertTrue(w.export.isEnabled())
             finally:
                 w.close()
 

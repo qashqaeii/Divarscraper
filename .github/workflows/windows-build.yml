@@ -23,7 +23,7 @@ jobs:
       - run: python -m compileall -q divarscraper tests
       - run: python -m unittest discover -s tests -v
       - name: Native GUI smoke test
-        run: python -c "from pathlib import Path; import tempfile; from PySide6.QtWidgets import QApplication; from divarscraper.__main__ import MainWindow; from divarscraper.theme import install_theme; app=QApplication([]); install_theme(app); d=tempfile.TemporaryDirectory(); w=MainWindow(Path(d.name)/'profile'); assert w.pages.count()==7; w.close(); d.cleanup()"
+        run: python -c "from pathlib import Path; import tempfile; from PySide6.QtWidgets import QApplication; from divarscraper.__main__ import MainWindow; from divarscraper.theme import install_theme; app=QApplication([]); install_theme(app); d=tempfile.TemporaryDirectory(); w=MainWindow(Path(d.name)/'profile'); assert w.pages.count()==6; w.close(); d.cleanup()"
   build:
     needs: test
     runs-on: windows-latest

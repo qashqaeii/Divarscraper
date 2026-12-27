@@ -191,7 +191,7 @@ def package_smoke_test(app: QApplication):
     with TemporaryDirectory() as directory:
         setup = BrowserSetupDialog()
         window = MainWindow(Path(directory) / "profile")
-        if setup.windowIcon().isNull() or window.windowIcon().isNull() or window.pages.count() != 7:
+        if setup.windowIcon().isNull() or window.windowIcon().isNull() or window.pages.count() != 6:
             raise RuntimeError("Packaged GUI smoke test failed")
         window.close()
         setup.close()

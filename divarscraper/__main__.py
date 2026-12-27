@@ -23,6 +23,7 @@ from .session_vault import SessionVault, VaultError
 from .login_dialog import LoginDialog, CheckDialog, AuthThrottle
 from .divar_auth import AuthError, DivarAuthClient
 from . import __version__
+from .web_history import WebHistory, ArchivedResults
 
 PAGES = ["میز کار", "استخراج از دیوار", "نتایج", "تاریخچه", "بازاریابی", "تنظیمات"]
 CITIES = [("تهران", "tehran"), ("شیراز", "shiraz"), ("مشهد", "mashhad"),
@@ -189,12 +190,14 @@ class MainWindow(QMainWindow):
         self.build_dashboard()
         self.build_search()
         self.build_results()
-        self.placeholder("تاریخچه", "تاریخچه دائمی هنوز فعال نیست. پیش از خروج، نتایج این اجرا را به Excel صادر کنید.", "history", "مشاهده نتایج", 2)
+        self.build_history()
         self.placeholder("بازاریابی", "این بخش هنوز متصل نیست. شماره‌های همین اجرا در نتایج و فایل Excel هستند.", "marketing")
         self.build_settings()
         self.menu.currentRowChanged.connect(self.navigate)
         self.menu.setCurrentRow(0)
         self.refresh_profile_status()
+        if self.history.state.first() is not None:
+            QTimer.singleShot(0, self.history.flush)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -239,6 +242,8 @@ class MainWindow(QMainWindow):
         for i, glyph in enumerate(NAV_ICONS):
             mode = "active" if i == index else "light"
             self.menu.item(i).setIcon(QIcon(str(asset(f"{glyph}-{mode}.png"))))
+        if index == 3:
+            self.history.visit()
 
     def page(self, heading, subtitle="", scroll=True):
         widget = QWidget(objectName="page")
@@ -434,7 +439,17 @@ class MainWindow(QMainWindow):
         content.addStretch()
 
     def build_results(self):
-        content = self.page("نتایج آگهی‌ها", "جزئیات عمومی، لینک آگهی و خروجی قابل استفاده در اکسل.", scroll=False)
+        content = self.page("نتایج آگهی‌ها", "نتایج این اجرا و استخراج‌های ذخیره‌شده در حساب وب‌اسکرپر.", scroll=False)
+        modes = QHBoxLayout()
+        current = button("نتایج این اجرا", "secondary")
+        current.clicked.connect(lambda: self.results_mode.setCurrentIndex(0))
+        saved = button("تاریخچه استخراج‌ها", "secondary")
+        saved.clicked.connect(lambda: self.menu.setCurrentRow(3))
+        modes.addWidget(current)
+        modes.addWidget(saved)
+        modes.addStretch()
+        content.addLayout(modes)
+        self.results_mode = QStackedWidget()
         frame = card()
         box = card_layout(frame, 15, 12)
         toolbar = QHBoxLayout()
@@ -487,7 +502,24 @@ class MainWindow(QMainWindow):
         self.result_view.addWidget(self.table)
         self.result_view.setCurrentIndex(0)
         box.addWidget(self.result_view, 1)
-        content.addWidget(frame, 1)
+        self.live_results_layout = box
+        self.results_mode.addWidget(frame)
+        self.archived_results = ArchivedResults(self)
+        self.results_mode.addWidget(self.archived_results)
+        content.addWidget(self.results_mode, 1)
+
+    def build_history(self):
+        content = self.page("تاریخچه", "استخراج‌های ذخیره‌شده در حساب وب‌اسکرپر", scroll=False)
+        self.history = WebHistory(self.path.parent / "web-history.vault", self.show_history_result, self)
+        content.addWidget(self.history, 1)
+        self.live_results_layout.insertWidget(1, self.history.result_status)
+        self.live_results_layout.insertWidget(2, self.history.save_current)
+
+    def show_history_result(self, data):
+        self.archived_results.display(data)
+        self.results_mode.setCurrentIndex(1 if data else 0)
+        if data:
+            self.menu.setCurrentRow(2)
 
     def build_settings(self):
         content = self.page("تنظیمات و نشست دیوار", "مدیریت حساب‌های متصل، ورود با پیامک و بررسی اعتبار نشست.")
@@ -819,6 +851,8 @@ class MainWindow(QMainWindow):
         self.bar.setFormat("%p%")
         self.bar.setRange(0, 0)
         self.search_status.setText("در حال باز کردن نتایج جست‌وجو…")
+        self.results_mode.setCurrentIndex(0)
+        self.history.begin(city, query)
         self.launch((city, query, self.limit.value()), contact_sessions)
 
     def stop_worker(self):
@@ -840,6 +874,8 @@ class MainWindow(QMainWindow):
         if worker:
             if worker.search is None:
                 self.search_status.setText("آماده شروع استخراج با حساب انتخاب‌شده.")
+            else:
+                self.history.finish(self.rows)
             worker.deleteLater()
         if self.closing:
             QTimer.singleShot(0, self.close)
