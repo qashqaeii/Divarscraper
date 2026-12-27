@@ -69,10 +69,10 @@ class DesktopUiTests(unittest.TestCase):
                 self.assertEqual(w.layoutDirection(), Qt.LayoutDirection.RightToLeft)
                 self.assertEqual(w.menu.currentRow(), 0)
                 w.menu.setCurrentRow(1)
-                self.assertTrue(w.slug.isHidden())
-                w.city.setCurrentIndex(w.city.count() - 1)
-                self.assertFalse(w.slug.isHidden())
-                self.assertTrue(w.slug.isEnabled())
+                self.assertFalse(hasattr(w, "slug"))
+                self.assertEqual(w.city_slugs[str(w.city.currentData())], "tehran")
+                w.city.setCurrentIndex(w.city.findText("پردیس"))
+                self.assertEqual(w.city_slugs[str(w.city.currentData())], "pardis")
                 w.on_progress(2, 5, 1)
                 self.assertEqual(w.progress_value.text(), "2 / 5")
                 self.assertEqual(w.bar.value(), 2)
@@ -91,6 +91,26 @@ class DesktopUiTests(unittest.TestCase):
                 self.assertEqual(w.sidebar.width(), 200)
                 w.menu.setCurrentRow(5)
                 self.assertEqual(w.pages.currentIndex(), 5)
+            finally:
+                w.close()
+
+    def test_selected_city_supplies_slug_without_manual_field(self):
+        with TemporaryDirectory() as directory:
+            w = MainWindow(Path(directory) / "profile")
+            try:
+                w.query.setText("آگهی آزمایشی")
+                w.permission.setChecked(True)
+                w.fetch_phones.setChecked(False)
+                w.province.setCurrentIndex(w.province.findText("تهران"))
+                w.city.setCurrentIndex(w.city.findText("پاکدشت"))
+                self.assertEqual(w.city_slugs[str(w.city.currentData())], "pakdasht")
+                self.assertFalse(hasattr(w, "slug"))
+                with patch.object(w, "launch") as launch:
+                    w.start_search()
+                    launch.assert_called_once_with(("pakdasht", "آگهی آزمایشی", w.limit.value()), [])
+                w.province.setCurrentIndex(w.province.findText("خراسان شمالی"))
+                w.city.setCurrentIndex(w.city.findText("اسفراین"))
+                self.assertEqual(w.city_slugs[str(w.city.currentData())], "esfarayen")
             finally:
                 w.close()
 

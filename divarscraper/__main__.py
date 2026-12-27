@@ -26,9 +26,6 @@ from . import __version__
 from .web_history import WebHistory, ArchivedResults
 
 PAGES = ["میز کار", "استخراج از دیوار", "نتایج", "تاریخچه", "بازاریابی", "تنظیمات"]
-CITIES = [("تهران", "tehran"), ("شیراز", "shiraz"), ("مشهد", "mashhad"),
-          ("اصفهان", "isfahan"), ("کرج", "karaj"), ("تبریز", "tabriz"),
-          ("اهواز", "ahvaz"), ("رشت", "rasht"), ("قم", "qom"), ("شهر دیگر", "")]
 NAV_ICONS = ["home", "search", "results", "history", "marketing", "settings"]
 
 
@@ -224,14 +221,6 @@ class MainWindow(QMainWindow):
             if level == 3 and parent == self.city.currentData():
                 self.region.addItem(title, ident)
         self.region.setEnabled(self.region.count() > 1 and self.worker is None)
-        known_slug = dict(CITIES).get(self.city.currentText(), "")
-        self.slug.setText(known_slug)
-        # Only ask for a manual Divar city slug when the selected city is unknown.
-        needs_manual_slug = not bool(known_slug)
-        self.slug.setVisible(needs_manual_slug)
-        self.slug_label.setVisible(needs_manual_slug)
-        self.slug.setEnabled(needs_manual_slug and self.worker is None)
-        return
 
 
     def navigate(self, index):
@@ -366,6 +355,10 @@ class MainWindow(QMainWindow):
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(7)
         self.places = json.loads(asset("places.json").read_text(encoding="utf-8"))["rows"]
+        self.city_slugs = json.loads(asset("city_slugs.json").read_text(encoding="utf-8"))["slugs"]
+        self.city_titles_by_slug = {self.city_slugs[str(ident)]: title
+                                    for ident, title, _, level in self.places
+                                    if level == 2 and str(ident) in self.city_slugs}
         self.province = QComboBox()
         self.city = QComboBox()
         self.region = QComboBox()
@@ -374,10 +367,6 @@ class MainWindow(QMainWindow):
                 self.province.addItem(title, ident)
         self.province.setCurrentIndex(self.province.findText("تهران"))
         self.province.currentIndexChanged.connect(self.update_province_field)
-        self.slug = QLineEdit()
-        self.slug.setPlaceholderText("مانند tehran")
-        self.slug.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
-        self.slug.setEnabled(False)
         self.city.currentIndexChanged.connect(self.update_city_field)
         self.query = QLineEdit()
         self.query.setPlaceholderText("مثلاً فروش آپارتمان، میز کار یا خدمات تعمیرات")
@@ -395,9 +384,6 @@ class MainWindow(QMainWindow):
         grid.addWidget(self.region, 5, 0)
         grid.addWidget(label("حداکثر آگهی", "fieldLabel"), 4, 1)
         grid.addWidget(self.limit, 5, 1)
-        self.slug_label = label("شناسه شهر در دیوار (لاتین)", "fieldLabel")
-        grid.addWidget(self.slug_label, 6, 0, 1, 2)
-        grid.addWidget(self.slug, 7, 0, 1, 2)
         self.update_province_field()
         formbox.addLayout(grid)
         self.permission = QCheckBox("مجوز لازم را دارم و محدودیت‌های دیوار را رعایت می‌کنم.")
@@ -730,7 +716,6 @@ class MainWindow(QMainWindow):
     def set_busy(self, busy):
         for widget in (self.start, self.login, self.province, self.city, self.region, self.query, self.limit, self.permission, self.fetch_phones):
             widget.setEnabled(not busy)
-        self.slug.setEnabled(not busy and not self.slug.isHidden())
         self.region.setEnabled(not busy and self.region.count() > 1)
         self.stop.setEnabled(busy and self.worker is not None and self.worker.search is not None)
         self.sessions_table.setEnabled(not busy)
@@ -820,7 +805,10 @@ class MainWindow(QMainWindow):
         if not self.permission.isChecked():
             QMessageBox.warning(self, "تأیید مجوز", "ابتدا رعایت محدودیت‌های دیوار و داشتن مجوز لازم را تأیید کنید.")
             return
-        city = self.slug.text().strip()
+        city = self.city_slugs.get(str(self.city.currentData()), "")
+        if not city:
+            QMessageBox.warning(self, "انتخاب شهر", "شناسه شهر انتخاب‌شده در فهرست مکان‌ها یافت نشد؛ شهر را دوباره انتخاب کنید.")
+            return
         query = self.query.text()
         if self.region.currentData() is not None:
             query = f"{query} {self.region.currentText()}".strip()
@@ -892,7 +880,7 @@ class MainWindow(QMainWindow):
         row = self.table.rowCount()
         self.table.insertRow(row)
         phone = listing.phone or CONTACT_STATUS.get(listing.contact_status, "") or "—"
-        city = {slug: name for name, slug in CITIES if slug}.get(listing.city, listing.city)
+        city = self.city_titles_by_slug.get(listing.city, listing.city)
         for column, value in enumerate((listing.title, city, phone, listing.via_session or "—")):
             item = QTableWidgetItem(value)
             item.setToolTip(value)
