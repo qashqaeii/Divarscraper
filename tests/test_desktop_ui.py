@@ -94,6 +94,43 @@ class DesktopUiTests(unittest.TestCase):
             finally:
                 w.close()
 
+    def test_webscraper_password_login_dialog_keeps_password_out_of_state(self):
+        from PySide6.QtWidgets import QLineEdit
+        with TemporaryDirectory() as directory:
+            w = MainWindow(Path(directory) / "profile")
+            try:
+                history = w.history
+                with patch.object(history, "request") as request, \
+                        patch.object(history.state, "save", return_value=True), \
+                        patch.object(history, "flush"):
+                    history.connect_account()
+                    dialog = history.login_dialog
+                    self.assertEqual(dialog.password.echoMode(), QLineEdit.EchoMode.Password)
+                    dialog.phone.setText("09123456789")
+                    dialog.password.setText("demo-password")
+                    dialog.send()
+                    self.assertEqual(dialog.password.text(), "")
+                    self.assertTrue(dialog.busy)
+                    args, kwargs = request.call_args
+                    self.assertEqual(args[:2], ("POST", "auth/password/"))
+                    self.assertTrue(kwargs["public"])
+                    self.assertEqual(kwargs["form"], {"phone": "09123456789", "password": "demo-password"})
+                    kwargs["on_error"](401, {"error": "رمز نامعتبر"})
+                    self.assertFalse(dialog.busy)
+                    self.assertIn("رمز نامعتبر", dialog.feedback.text())
+                    self.assertEqual(history.state.token, "")
+                    dialog.password.setText("demo-password")
+                    dialog.send()
+                    args, _ = request.call_args
+                    args[2]({"token": "dvh_" + "a" * 43, "id": "123", "name": "user"})
+                    self.assertIsNone(history.login_dialog)
+                    self.assertEqual(history.state.token, "dvh_" + "a" * 43)
+                    self.assertEqual(history.state.owner, "123")
+                    self.assertEqual(history.state.name, "user")
+                    self.assertNotIn("demo-password", repr(vars(history.state)))
+            finally:
+                w.close()
+
     def test_saved_history_keeps_live_results_unchanged(self):
         with TemporaryDirectory() as directory:
             w = MainWindow(Path(directory) / "profile")

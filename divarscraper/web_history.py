@@ -2,12 +2,13 @@
 import json
 from datetime import datetime
 from uuid import UUID
+from urllib.parse import urlencode
 
-from PySide6.QtCore import Qt, QUrl, QByteArray
+from PySide6.QtCore import Qt, QUrl, QByteArray, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (QHBoxLayout, QVBoxLayout, QWidget, QTableWidget, QTableWidgetItem,
-                               QHeaderView, QInputDialog, QLineEdit)
+                               QHeaderView, QDialog, QFormLayout, QLineEdit)
 
 from .history_state import HistoryState, TOKEN_PATTERN, begin_snapshot, finish_snapshot
 from .listings import canonical_listing_url
@@ -15,7 +16,6 @@ from .theme import button, card, note, label
 
 BASE = "https://webscraper.ir"
 WEB = BASE + "/dashboard/divarscraper/history/"
-AUTHORIZE = BASE + "/desktop/divarscraper/history/authorize/"
 API = BASE + "/api/desktop/divarscraper/v1/history/"
 
 
@@ -49,12 +49,88 @@ def fill(widget, rows):
             widget.setItem(i, j, cell)
 
 
+class WebLoginDialog(QDialog):
+    """Native WebScraper login. Password is cleared immediately on submission."""
+    submitted = Signal(str, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("ورود به حساب وب‌اسکرپر")
+        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.setMinimumWidth(360)
+        self.busy = False
+        box = QVBoxLayout(self)
+        box.setContentsMargins(22, 22, 22, 22)
+        box.setSpacing(12)
+        box.addWidget(label("ورود به WebScraper", "sectionTitle"))
+        intro = note("شماره موبایل و رمز عبور حساب وب‌اسکرپر خود را وارد کنید.")
+        intro.setWordWrap(True)
+        box.addWidget(intro)
+        form = QFormLayout()
+        self.phone = QLineEdit()
+        self.phone.setPlaceholderText("09123456789")
+        self.phone.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self.phone.setMaxLength(16)
+        self.password = QLineEdit()
+        self.password.setPlaceholderText("رمز عبور")
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self.password.setMaxLength(1024)
+        form.addRow("شماره موبایل", self.phone)
+        form.addRow("رمز عبور", self.password)
+        box.addLayout(form)
+        self.feedback = note("")
+        self.feedback.setWordWrap(True)
+        self.feedback.setTextFormat(Qt.TextFormat.PlainText)
+        box.addWidget(self.feedback)
+        actions = QHBoxLayout()
+        self.submit = button("ورود به حساب")
+        self.cancel = button("انصراف", "secondary")
+        self.submit.clicked.connect(self.send)
+        self.cancel.clicked.connect(self.reject)
+        self.password.returnPressed.connect(self.send)
+        self.phone.returnPressed.connect(self.password.setFocus)
+        actions.addWidget(self.submit, 1)
+        actions.addWidget(self.cancel)
+        box.addLayout(actions)
+        self.phone.setFocus()
+
+    def set_busy(self, busy):
+        self.busy = busy
+        for widget in (self.phone, self.password, self.submit, self.cancel):
+            widget.setEnabled(not busy)
+        self.submit.setText("در حال ورود…" if busy else "ورود به حساب")
+
+    def send(self):
+        if self.busy:
+            return
+        phone, password = self.phone.text().strip(), self.password.text()
+        if not phone or not password:
+            self.feedback.setText("شماره موبایل و رمز عبور را وارد کنید.")
+            return
+        self.set_busy(True)
+        self.feedback.setText("")
+        self.password.clear()
+        self.submitted.emit(phone, password)
+
+    def failed(self, message):
+        self.set_busy(False)
+        self.feedback.setText(message)
+        self.password.setFocus()
+
+    def reject(self):
+        if not self.busy:
+            self.password.clear()
+            super().reject()
+
+
 class WebHistory(QWidget):
     def __init__(self, path, show_detail, parent=None):
         super().__init__(parent)
         self.state = HistoryState(path)
         self.show_detail = show_detail
         self.manager = QNetworkAccessManager(self)
+        self.login_dialog = None
         self.busy = False
         self.flush_requested = False
         self.saved_id = None
@@ -82,16 +158,14 @@ class WebHistory(QWidget):
         top = QHBoxLayout()
         self.identity = label("", "sectionTitle")
         top.addWidget(self.identity, 1)
-        self.authorize = button("اتصال حساب", "secondary")
-        self.authorize.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(AUTHORIZE)))
-        self.code = button("وارد کردن کد اتصال")
-        self.code.clicked.connect(self.connect_account)
+        self.authorize = button("ورود به حساب")
+        self.authorize.clicked.connect(self.connect_account)
         self.disconnect = button("قطع اتصال", "secondary")
         self.disconnect.clicked.connect(self.disconnect_account)
         top.addWidget(self.web_link)
         box.addLayout(top)
         connection = QHBoxLayout()
-        for action in (self.authorize, self.code, self.disconnect):
+        for action in (self.authorize, self.disconnect):
             connection.addWidget(action)
         connection.addStretch()
         box.addLayout(connection)
@@ -137,8 +211,8 @@ class WebHistory(QWidget):
     def update_controls(self):
         connected = bool(self.state.token and self.state.owner)
         self.identity.setText("وب‌اسکرپر: " + self.state.name if connected else "وب‌اسکرپر: متصل نیست")
-        for action in (self.authorize, self.code):
-            action.setEnabled(not self.busy)
+        self.authorize.setEnabled(not self.busy)
+        self.authorize.setText("ورود مجدد / تغییر حساب" if connected else "ورود به حساب")
         self.disconnect.setEnabled(connected and not self.busy)
         self.refresh.setEnabled(connected and not self.busy)
         self.retry.setEnabled(connected and not self.busy and self.state.first() is not None)
@@ -149,19 +223,27 @@ class WebHistory(QWidget):
                                      and self.current_owner in ("", self.state.owner)
                                      and self.current["id"] != self.saved_id)
 
-    def request(self, method, path, done, *, token=None, data=None):
+    def request(self, method, path, done, *, data=None, form=None, public=False, on_error=None):
         if self.busy:
             return
         self.busy = True
         self.update_controls()
         req = QNetworkRequest(QUrl(API + path))
-        req.setRawHeader(b"Authorization", ("Bearer " + (token or self.state.token)).encode("ascii"))
+        if not public:
+            req.setRawHeader(b"Authorization", ("Bearer " + self.state.token).encode("ascii"))
+        req.setAttribute(QNetworkRequest.Attribute.CookieLoadControlAttribute, QNetworkRequest.LoadControl.Manual)
+        req.setAttribute(QNetworkRequest.Attribute.CookieSaveControlAttribute, QNetworkRequest.LoadControl.Manual)
         req.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
                          QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
         req.setTransferTimeout(20000)
         if method == "POST":
-            req.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
-            reply = self.manager.post(req, QByteArray(json.dumps(data or {}, ensure_ascii=False).encode("utf-8")))
+            if form is not None:
+                req.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/x-www-form-urlencoded")
+                body = QByteArray(urlencode(form).encode("utf-8"))
+            else:
+                req.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
+                body = QByteArray(json.dumps(data or {}, ensure_ascii=False).encode("utf-8"))
+            reply = self.manager.post(req, body)
         else:
             reply = self.manager.get(req)
 
@@ -178,10 +260,13 @@ class WebHistory(QWidget):
             reply.deleteLater()
             self.busy = False
             self.update_controls()
-            if not ok:
-                self.message("اتصال منقضی شده است؛ کد جدید وارد کنید." if status == 401
-                             else "ارتباط با وب‌اسکرپر برقرار نشد یا درخواست ناموفق بود. دوباره تلاش کنید.")
-            done(payload if ok else None)
+            if not ok and on_error is not None:
+                on_error(status, payload)
+            else:
+                if not ok:
+                    self.message("اتصال منقضی شده است؛ دوباره وارد حساب شوید." if status == 401
+                                 else "ارتباط با وب‌اسکرپر برقرار نشد یا درخواست ناموفق بود. دوباره تلاش کنید.")
+                done(payload if ok else None)
             if self.flush_requested and not self.busy:
                 self.flush_requested = False
                 if self.state.first() is not None:
@@ -189,24 +274,58 @@ class WebHistory(QWidget):
         reply.finished.connect(finished)
 
     def connect_account(self):
-        token, accepted = QInputDialog.getText(self, "اتصال به وب‌اسکرپر",
-            "کد اتصال تاریخچه را از سایت کپی کنید:", QLineEdit.EchoMode.Password)
-        token = token.strip()
-        if not accepted:
+        if self.busy:
             return
-        if not TOKEN_PATTERN.fullmatch(token):
-            self.message("کد اتصال معتبر نیست.")
+        if self.login_dialog is not None:
+            self.login_dialog.raise_()
+            self.login_dialog.activateWindow()
+            return
+        dialog = WebLoginDialog(self)
+        self.login_dialog = dialog
+        dialog.submitted.connect(self.password_login)
+
+        def closed(_result):
+            self.login_dialog = None
+            dialog.deleteLater()
+        dialog.finished.connect(closed)
+        dialog.open()
+
+    def password_login(self, phone, password):
+        dialog = self.login_dialog
+        if dialog is None:
+            return
+        if self.busy:
+            dialog.failed("درخواست دیگری در حال انجام است؛ کمی صبر کنید.")
             return
 
+        def failed(status, payload):
+            if status in (400, 401, 429):
+                message = payload.get("error")
+                if not isinstance(message, str) or not message:
+                    message = "ورود ناموفق بود؛ اطلاعات حساب را بررسی کنید."
+            else:
+                message = "ارتباط با وب‌اسکرپر برقرار نشد. دوباره تلاش کنید."
+            dialog.failed(message[:300])
+
         def connected(data):
-            if data is None or not data.get("id"):
+            if not isinstance(data, dict):
+                dialog.failed("پاسخ ورود معتبر نیست.")
                 return
-            saved = self.state.connect(token, str(data["id"]), str(data.get("name", "")))
+            token = data.get("token")
+            owner = data.get("id")
+            if not isinstance(token, str) or not TOKEN_PATTERN.fullmatch(token) or not owner:
+                dialog.failed("پاسخ ورود معتبر نیست.")
+                return
+            saved = self.state.connect(token, str(owner), str(data.get("name", "")))
+            dialog.set_busy(False)
+            dialog.accept()
             self.clear_history()
             self.message("حساب متصل شد." if saved else "حساب متصل شد، اما ذخیره اتصال در ویندوز ممکن نبود.")
             self.update_controls()
             self.flush()
-        self.request("GET", "account/", connected, token=token)
+
+        self.request("POST", "auth/password/", connected,
+                     form={"phone": phone, "password": password}, public=True, on_error=failed)
 
     def disconnect_account(self):
         def disconnected(data):
