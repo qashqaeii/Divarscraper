@@ -94,6 +94,38 @@ class DesktopUiTests(unittest.TestCase):
             finally:
                 w.close()
 
+    def test_live_extraction_table_shares_current_results_and_resets(self):
+        with TemporaryDirectory() as directory:
+            w = MainWindow(Path(directory) / "profile")
+            w.show()
+            w.menu.setCurrentRow(1)
+            try:
+                self.assertIs(w.live_table.model(), w.table.model())
+                self.assertEqual(w.live_table.model().rowCount(), 0)
+                for token in ("test001", "test002"):
+                    w.append_result(Listing(token, f"https://divar.ir/v/{token}", token, "tehran"))
+                self.assertEqual(w.live_table.model().rowCount(), 2)
+                self.assertEqual(w.live_table.model().index(1, 0).data(), "test002")
+                self.assertEqual(w.live_count.text(), "2 آگهی")
+                self.assertTrue(w.live_empty.isHidden())
+                w.query.setText("آگهی آزمایشی")
+                w.permission.setChecked(True)
+                w.fetch_phones.setChecked(False)
+                from PySide6.QtWidgets import QMessageBox
+                with patch.object(w, "launch"), patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                    w.start_search()
+                self.assertTrue(w.search_form_card.isHidden())
+                self.assertEqual(w.live_table.model().rowCount(), 0)
+                self.assertEqual(w.live_count.text(), "۰ آگهی")
+                self.assertFalse(w.live_empty.isHidden())
+                w.append_result(Listing("test003", "https://divar.ir/v/test003", "آگهی جدید", "tehran"))
+                self.assertEqual(w.live_table.model().rowCount(), 1)
+                self.assertEqual(w.table.rowCount(), 1)
+                w.search_form_toggle.click()
+                self.assertFalse(w.search_form_card.isHidden())
+            finally:
+                w.close()
+
     def test_selected_city_supplies_slug_without_manual_field(self):
         with TemporaryDirectory() as directory:
             w = MainWindow(Path(directory) / "profile")

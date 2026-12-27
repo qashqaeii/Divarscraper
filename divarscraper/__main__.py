@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QFrame, QGridLayout, QScrollArea, QBoxLayout,
     QProgressBar, QPushButton, QSpinBox, QStackedWidget, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QTableView, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from .browser import (ProviderRestriction, StopRequested, UnrecognizedPage,
                       extract, profile_dir, open_account_browser)
@@ -347,6 +347,7 @@ class MainWindow(QMainWindow):
     def build_search(self):
         content = self.page("استخراج از دیوار", "شهر و عبارت جست‌وجو را انتخاب و روند بررسی آگهی‌ها را دنبال کنید.")
         frame = card()
+        self.search_form_card = frame
         formbox = card_layout(frame, 19, 13)
         formbox.addWidget(section("تنظیمات جست‌وجو"))
         self.session_indicator = note("")
@@ -398,8 +399,7 @@ class MainWindow(QMainWindow):
         self.stop = button("توقف", "secondary")
         self.stop.setEnabled(False)
         self.stop.clicked.connect(self.stop_worker)
-        actions.addWidget(self.start, 2)
-        actions.addWidget(self.stop, 1)
+        actions.addWidget(self.start, 1)
         formbox.addLayout(actions)
         content.addWidget(frame)
         progress_card = card()
@@ -418,11 +418,53 @@ class MainWindow(QMainWindow):
         progress.addWidget(self.bar)
         self.search_status = note("آماده‌اید عبارت دلخواه را جست‌وجو کنید.")
         progress.addWidget(self.search_status)
+        self.live_query = note("")
+        self.live_query.setTextFormat(Qt.TextFormat.PlainText)
+        self.live_query.setWordWrap(True)
+        self.live_query.hide()
+        progress.addWidget(self.live_query)
+        controls = QHBoxLayout()
+        self.search_form_toggle = button("جمع‌کردن تنظیمات", "secondary")
+        self.search_form_toggle.clicked.connect(lambda: self.show_search_form(self.search_form_card.isHidden()))
         results = button("مشاهده نتایج این اجرا", "secondary")
         results.clicked.connect(lambda: self.menu.setCurrentRow(2))
-        progress.addWidget(results, 0, Qt.AlignmentFlag.AlignLeft)
+        controls.addWidget(self.search_form_toggle)
+        controls.addStretch()
+        controls.addWidget(results)
+        controls.addWidget(self.stop)
+        progress.addLayout(controls)
         content.addWidget(progress_card)
-        content.addStretch()
+
+        live_card = card()
+        live = card_layout(live_card, 15, 10)
+        live_head = QHBoxLayout()
+        live_head.addWidget(section("جدول زنده استخراج"))
+        live_head.addStretch()
+        self.live_count = label("۰ آگهی", "eyebrow")
+        live_head.addWidget(self.live_count)
+        live.addLayout(live_head)
+        # A second view of the existing local results model, not a second data store.
+        self.live_table = QTableView()
+        self.live_table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+        self.live_table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self.live_table.setSelectionMode(QTableView.SelectionMode.SingleSelection)
+        self.live_table.setAlternatingRowColors(True)
+        self.live_table.setShowGrid(False)
+        self.live_table.verticalHeader().hide()
+        self.live_table.verticalHeader().setDefaultSectionSize(43)
+        self.live_table.setMinimumHeight(260)
+        self.live_table.doubleClicked.connect(lambda index: self.open_listing(index.row(), index.column()))
+        live.addWidget(self.live_table, 1)
+        self.live_empty = note("آگهی‌ها پس از دریافت در همین جدول نمایش داده می‌شوند.")
+        live.addWidget(self.live_empty)
+        content.addWidget(live_card, 1)
+
+    def show_search_form(self, visible):
+        self.search_form_card.setVisible(visible)
+        self.search_form_toggle.setText("جمع‌کردن تنظیمات" if visible else "نمایش تنظیمات جست‌وجو")
+        if visible:
+            search_page = self.pages.widget(1)
+            search_page.verticalScrollBar().setValue(0)
 
     def build_results(self):
         content = self.page("نتایج آگهی‌ها", "نتایج این اجرا و استخراج‌های ذخیره‌شده در حساب وب‌اسکرپر.", scroll=False)
@@ -484,6 +526,14 @@ class MainWindow(QMainWindow):
         self.table.setColumnWidth(2, 155)
         self.table.setColumnWidth(3, 195)
         self.table.cellDoubleClicked.connect(self.open_listing)
+        self.live_table.setModel(self.table.model())
+        live_header = self.live_table.horizontalHeader()
+        live_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for col in (1, 2, 3):
+            live_header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+        self.live_table.setColumnWidth(1, 96)
+        self.live_table.setColumnWidth(2, 145)
+        self.live_table.setColumnWidth(3, 175)
         self.table.itemSelectionChanged.connect(lambda: self.open.setEnabled(bool(self.table.selectedItems()) and bool(self.rows)))
         self.result_view.addWidget(self.table)
         self.result_view.setCurrentIndex(0)
@@ -830,6 +880,8 @@ class MainWindow(QMainWindow):
             return
         self.rows.clear()
         self.table.setRowCount(0)
+        self.live_count.setText("۰ آگهی")
+        self.live_empty.show()
         self.export.setEnabled(False)
         self.result_status.setText("۰ آگهی")
         self.dashboard_count.setText("۰")
@@ -840,6 +892,10 @@ class MainWindow(QMainWindow):
         self.bar.setRange(0, 0)
         self.search_status.setText("در حال باز کردن نتایج جست‌وجو…")
         self.results_mode.setCurrentIndex(0)
+        self.live_query.setText(f"{self.city.currentText()} • {query}")
+        self.live_query.show()
+        self.show_search_form(False)
+        self.pages.widget(1).verticalScrollBar().setValue(0)
         self.history.begin(city, query)
         self.launch((city, query, self.limit.value()), contact_sessions)
 
@@ -876,6 +932,8 @@ class MainWindow(QMainWindow):
         self.search_status.setText(f"{current} از {total} آگهی بررسی شد؛ {saved} نتیجه ذخیره شد.")
 
     def append_result(self, listing):
+        scroll = self.live_table.verticalScrollBar()
+        follow_latest = scroll.value() >= scroll.maximum()
         self.rows.append(listing)
         row = self.table.rowCount()
         self.table.insertRow(row)
@@ -889,6 +947,10 @@ class MainWindow(QMainWindow):
             self.table.setItem(row, column, item)
         self.result_view.setCurrentIndex(1)
         self.result_status.setText(f"{len(self.rows)} آگهی")
+        self.live_count.setText(f"{len(self.rows)} آگهی")
+        self.live_empty.hide()
+        if follow_latest:
+            self.live_table.scrollToBottom()
         self.dashboard_count.setText(str(len(self.rows)))
         self.export.setEnabled(True)
 
